@@ -115,6 +115,6 @@ class _FakeAI:
 async def test_only_clear_mismatches_are_dropped_by_the_ai():
     groups = [[cand("Smile Dental")], [cand("Al Dawaa Pharmacy")], [cand("Noor Center")]]
     ai = _FakeAI({0: "match", 1: "mismatch", 2: "unsure", 7: "mismatch"})  # 7 is not a candidate: ignored
-    verdicts, cost = await judge_industry(ai, groups, "Dental Clinics", ["dentist", "عيادة أسنان"], "Riyadh")
-    assert verdicts == {0: "match", 1: "mismatch", 2: "unsure"} and cost == 0.002
+    verdicts, cost, failed = await judge_industry(ai, groups, "Target: Dental Clinics", "Riyadh")
+    assert verdicts == {0: "match", 1: "mismatch", 2: "unsure"} and cost == 0.002 and failed == 0
     assert "<candidates>" in ai.prompts[0] and "Dental Clinics" in ai.prompts[0]

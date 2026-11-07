@@ -7,6 +7,21 @@ from app.models.enums import CampaignStatus, NotifyChannel
 from app.services.notify.dispatcher import notify, notify_admins
 
 
+async def campaign_first_ready(db: AsyncSession, campaign: Campaign, ready: int) -> None:
+    """Tell the person who started the search that the first leads can be used while the run continues."""
+    creator = await db.get(User, campaign.created_by) if campaign.created_by else None
+    target = {"users": [creator]} if creator else {"workspace_id": campaign.workspace_id}
+    await notify(
+        db,
+        "campaign_first_ready",
+        **target,
+        params={"name": campaign.name, "ready": ready},
+        link=f"/app/campaigns/{campaign.id}",
+        # Searches started from the bot already see live progress in that chat.
+        skip_channels={NotifyChannel.TELEGRAM} if campaign.telegram_chat_id else set(),
+    )
+
+
 async def campaign_finished(db: AsyncSession, campaign: Campaign) -> None:
     """Tell the person who started the search how it went, and admins when a real one failed."""
     creator = await db.get(User, campaign.created_by) if campaign.created_by else None

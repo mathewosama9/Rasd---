@@ -82,6 +82,14 @@ INTEGRATIONS: dict[str, ProviderInfo] = {
         ["api_key"],
         "https://ai.google.dev/gemini-api/docs/google-search",
     ),
+    "serper": ProviderInfo(
+        "serper",
+        "Serper",
+        "discovery",
+        "Google results for web search; runs first, and Brave Search takes over when it fails.",
+        ["api_key"],
+        "https://serper.dev",
+    ),
     "apollo": ProviderInfo(
         "apollo",
         "Apollo.io",
@@ -126,6 +134,7 @@ INTEGRATIONS: dict[str, ProviderInfo] = {
 # Maps provider key -> {credential field: settings attribute} for env-based credentials.
 ENV_CREDENTIALS: dict[str, dict[str, str]] = {
     "brave": {"api_key": "brave_api_key"},
+    "serper": {"api_key": "serper_api_key"},
     "hunter": {"api_key": "hunter_api_key"},
     "apollo": {"api_key": "apollo_api_key"},
     "lusha": {"api_key": "lusha_api_key"},

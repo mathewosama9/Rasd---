@@ -1,0 +1,29 @@
+{
+	admin off
+}
+
+www.{$SITE_ADDRESS} {
+	redir https://{$SITE_ADDRESS}{uri} permanent
+}
+
+# SITE_ADDRESS is the domain in .env; Caddy obtains and renews the certificates itself.
+# Caddy overwrites X-Forwarded-For with the real client, so a client-sent value cannot pick the IP the API sees.
+{$SITE_ADDRESS} {
+	request_body {
+		max_size 5MB
+	}
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		defer
+	}
+	@compressible not path_regexp ^/api/v1/campaigns/[0-9a-f-]+/events$
+	encode @compressible zstd gzip
+	handle /api/* {
+		reverse_proxy api:8000
+	}
+	handle {
+		reverse_proxy frontend:3000
+	}
+}

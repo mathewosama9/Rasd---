@@ -20,7 +20,13 @@ from dataclasses import dataclass, field
 import httpx
 
 from app.core.config import get_settings
-from app.research.enrichment.decision_makers import DecisionMaker, clean_name, role_rank, same_business
+from app.research.enrichment.decision_makers import (
+    DecisionMaker,
+    clean_name,
+    is_personal_mailbox,
+    role_rank,
+    same_business,
+)
 from app.research.enrichment.normalize import normalize_domain, normalize_email, normalize_phone
 from app.research.providers.base import ProviderContext, ProviderError, RateLimited
 from app.research.providers.hunter import HunterClient
@@ -39,6 +45,7 @@ HUNTER_MIN_SCORE = 80
 @dataclass
 class Found:
     email: str | None = None
+    personal_email: str | None = None
     phone: str | None = None
     linkedin_url: str | None = None
     role: str | None = None
@@ -50,7 +57,7 @@ class Found:
 
     @property
     def useful(self) -> bool:
-        return bool(self.email or self.phone)
+        return bool(self.email or self.phone or self.personal_email)
 
     def same_company(self, domain: str | None, company: str) -> bool:
         """False when the provider names an employer that is not this business."""
@@ -136,7 +143,7 @@ class ApolloClient:
         return resp.json() if ok else {}
 
     async def match(self, *, domain: str | None, name: str | None = None, person_id: str | None = None) -> dict:
-        body: dict = {"reveal_personal_emails": False}
+        body: dict = {"reveal_personal_emails": True}
         if person_id:
             body["id"] = person_id
         if name:
@@ -162,10 +169,14 @@ def _apollo_found(person: dict, country: str | None) -> Found:
     phones = [p.get("sanitized_number") or p.get("raw_number") for p in person.get("phone_numbers") or []]
     phone = next((n for p in phones if p and (n := normalize_phone(p, country))), None)
     email = normalize_email(person.get("email") or "") if person.get("email_status") == "verified" else None
+    personal = next(
+        (n for e in person.get("personal_emails") or [] if isinstance(e, str) and (n := normalize_email(e))), None
+    )
     url = person.get("linkedin_url")
     org = person.get("organization") or {}
     return Found(
         email=email,
+        personal_email=personal,
         phone=phone,
         linkedin_url=url,
         role=person.get("title"),
@@ -249,9 +260,15 @@ async def lusha_find(
         return None
     body = resp.json() or {}
     data = (body.get("contact") or {}).get("data") or body.get("data") or {}
-    emails = [e.get("email") for e in data.get("emailAddresses") or [] if isinstance(e, dict)]
+    work: list[str] = []
+    own: list[str] = []
+    for e in data.get("emailAddresses") or []:
+        n = normalize_email(e.get("email") or "") if isinstance(e, dict) else None
+        if n:
+            personal = str(e.get("emailType") or "").lower() == "personal" or is_personal_mailbox(n)
+            (own if personal else work).append(n)
     phones = [p.get("number") for p in data.get("phoneNumbers") or [] if isinstance(p, dict) and not p.get("doNotCall")]
-    email = next((n for e in emails if e and (n := normalize_email(e))), None)
+    email = work[0] if work else None
     phone = next((n for p in phones if p and (n := normalize_phone(p, country))), None)
     title = data.get("jobTitle")
     social = data.get("socialLinks") or {}
@@ -261,6 +278,7 @@ async def lusha_find(
         return None  # matched by name alone, with no employer to compare: not safe to attribute
     return Found(
         email=email,
+        personal_email=own[0] if own else None,
         phone=phone,
         linkedin_url=social.get("linkedin") if isinstance(social, dict) else None,
         role=title.get("title") if isinstance(title, dict) else title,
@@ -274,9 +292,11 @@ async def lusha_find(
 # ------------------------------------------------------------------------------------------------- applying
 
 
-def _apply(dm: DecisionMaker, found: Found, provider: str) -> None:
-    dm.set_channel("email", found.email, provider, found.source_url)
-    dm.set_channel("phone", found.phone, provider, found.source_url)
+def _apply(dm: DecisionMaker, found: Found, provider: str) -> bool:
+    """Add what `found` knows to `dm`; True when it added a channel `dm` did not have."""
+    added = dm.set_channel("email", found.email, provider, found.source_url)
+    added |= dm.set_channel("personal_email", found.personal_email, provider, found.source_url)
+    added |= dm.set_channel("phone", found.phone, provider, found.source_url)
     if found.linkedin_url and "linkedin.com/in/" in found.linkedin_url:
         dm.linkedin_url = dm.linkedin_url or found.linkedin_url
         if "linkedin" not in dm.profiles:
@@ -289,6 +309,7 @@ def _apply(dm: DecisionMaker, found: Found, provider: str) -> None:
         dm.confidence = min(0.9, max(dm.confidence, found.confidence))
         if provider not in dm.vouched_by:
             dm.vouched_by.append(provider)
+    return added
 
 
 async def find_contact(
@@ -301,7 +322,7 @@ async def find_contact(
     country: str | None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> bool:
-    """Ask one finder for `dm`'s direct contact; True when it returned an email or phone (applied to `dm`)."""
+    """Ask one finder for `dm`'s direct contact; True when it added an email or phone `dm` lacked."""
     if provider == "hunter":
         found = await hunter_find(ctx, dm, domain or "", transport)
     elif provider == "apollo":
@@ -312,8 +333,7 @@ async def find_contact(
         return False
     if found is None or not found.useful or not found.same_company(domain, company):
         return False
-    _apply(dm, found, provider)
-    return True
+    return _apply(dm, found, provider)
 
 
 def finder_order() -> list[str]:

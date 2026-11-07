@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from app.research.catalog import decision_roles, directory_sites, place_names
+from app.research.directory_sites import Site
 from app.research.enrichment import people_finders
 from app.research.enrichment.decision_makers import (
     DecisionMaker,
@@ -39,8 +40,7 @@ def test_any_governorate_is_searched_as_typed_in_both_languages():
 def test_queries_interleave_languages_and_use_keywords():
     q = SearchQuery(country="SA", city="Riyadh", industry="dental_clinics", keywords=["تقويم", "implants"])
     out = build_search_queries(q, max_queries=40)
-    assert out[0].endswith("in Riyadh") and "الرياض" in out[1]
-    assert "implants Riyadh" in out and "تقويم الرياض" in out
+    assert out[:2] == ["implants in Riyadh", "تقويم في الرياض"]  # the customer's words come first
 
 
 def test_roles_follow_what_the_seller_sells_and_the_prospect_industry():
@@ -392,7 +392,7 @@ def test_directory_page_without_data_needs_a_single_business_and_a_contact():
 
 async def test_a_directory_that_challenges_the_crawler_is_dropped():
     def brave(request: httpx.Request) -> httpx.Response:
-        results = [{"url": f"https://vezeeta.com/doctor/{i}", "title": "x"} for i in range(3)]
+        results = [{"url": f"https://propertyfinder.sa/agent/{i}", "title": "x"} for i in range(3)]
         return httpx.Response(200, json={"web": {"results": results}})
 
     hits = []
@@ -406,8 +406,10 @@ async def test_a_directory_that_challenges_the_crawler_is_dropped():
     provider = DirectoryProvider(
         transport=httpx.MockTransport(brave), site_transport=httpx.MockTransport(site), pause=0
     )
-    found = await provider.search_businesses(SearchQuery(country="SA", industry="dental_clinics"), _ctx([]))
-    assert found == [] and len(hits) == 1  # stopped after the first challenge
+    provider._sites = lambda query: [Site("propertyfinder.sa", ("SA",), ("property",))]
+    with pytest.raises(ProviderError):  # refused by every directory: a clear failure, not an empty success
+        await provider.search_businesses(SearchQuery(country="SA", industry="real_estate"), _ctx([]))
+    assert len(hits) == 1  # stopped after the first challenge
 
 
 async def test_social_discovery_keeps_using_the_brave_key_on_every_query():
@@ -432,7 +434,7 @@ async def test_social_discovery_keeps_using_the_brave_key_on_every_query():
 
 async def test_directory_reads_the_businesses_a_list_page_links_to_first():
     def brave(request: httpx.Request) -> httpx.Response:
-        results = [{"url": f"https://yellowpages.com.eg/ar/category/x/{i}", "title": "list"} for i in range(5)]
+        results = [{"url": f"https://yellowpages-uae.com/ar/category/x/{i}", "title": "list"} for i in range(5)]
         return httpx.Response(200, json={"web": {"results": results}})
 
     profile = "<html><body><h1>Delta School</h1><a href='tel:0482221111'>Call</a></body></html>"
@@ -451,6 +453,123 @@ async def test_directory_reads_the_businesses_a_list_page_links_to_first():
     provider = DirectoryProvider(
         transport=httpx.MockTransport(brave), site_transport=httpx.MockTransport(site), pause=0
     )
-    q = SearchQuery(country="EG", industry="education", limit=10)
+    provider._sites = lambda query: [Site("yellowpages-uae.com", ("AE",))]
+    q = SearchQuery(country="AE", industry="engineering", limit=10)
     await provider.search_businesses(q, ProviderContext(credentials={"api_key": "k"}, settings={"max_pages": 4}))
     assert read == ["/ar/category/x/0", "/ar/profile/school-0/0", "/ar/profile/school-1/1", "/ar/profile/school-2/2"]
+
+
+# ------------------------------------------------------------------------------------- markets without a directory
+
+
+def test_market_without_a_directory_searches_the_open_web():
+    q = SearchQuery(country="SA", industry="engineering", city="Riyadh")
+    pairs = DirectoryProvider().queries(q)
+    assert any(site == "" and "site:" not in text for text, site in pairs)
+
+
+def test_open_web_pages_need_structured_business_data():
+    q = SearchQuery(country="SA", industry="engineering", city="Riyadh")
+    article = "<html><body><h1>Top engineering firms</h1><a href='tel:+966500000000'>call</a></body></html>"
+    entity = {
+        "@context": "https://schema.org",
+        "@type": "LocalBusiness",
+        "name": "Nour Engineering",
+        "telephone": "+966511111111",
+    }
+    profile = f"<html><script type='application/ld+json'>{json.dumps(entity)}</script><h1>x</h1></html>"
+    p = DirectoryProvider()
+    assert p.parse_listing(article, "https://news.example.sa/a", "news.example.sa", q, structured_only=True) == []
+    [cand] = p.parse_listing(profile, "https://nour.example.sa/", "nour.example.sa", q, structured_only=True)
+    assert cand.name == "Nour Engineering" and cand.phone == "+966511111111"
+
+
+async def test_open_web_search_keeps_business_pages_and_drops_social_hits(monkeypatch):
+    from app.research.providers import directories
+
+    entity = {
+        "@context": "https://schema.org",
+        "@type": "LocalBusiness",
+        "name": "Nour Engineering",
+        "telephone": "+966511111111",
+    }
+    page = f"<html><script type='application/ld+json'>{json.dumps(entity)}</script></html>"
+
+    async def fake_search(q, **kw):
+        return [
+            SearchHit("https://www.instagram.com/nour/", "Nour", ""),
+            SearchHit("https://nour.example.sa/about", "Nour", ""),
+        ]
+
+    monkeypatch.setattr(directories, "web_search", fake_search)
+
+    async def no_place(*a, **kw):
+        return None
+
+    monkeypatch.setattr(directories.geo, "locate", no_place)
+    site = httpx.MockTransport(
+        lambda r: httpx.Response(
+            200, text="" if r.url.path == "/robots.txt" else page, headers={"content-type": "text/html"}
+        )
+    )
+
+    class Ctx:
+        credentials = {"api_key": "k"}
+        settings: dict = {}
+
+        async def record_usage(self, *a, **kw):
+            return None
+
+    q = SearchQuery(country="SA", industry="engineering", city="Riyadh")
+    found = await DirectoryProvider(site_transport=site, pause=0).search_businesses(q, Ctx())
+    assert [c.name for c in found] == ["Nour Engineering"]
+    assert found[0].website_url and "nour.example.sa" in found[0].website_url
+
+
+async def test_finders_keep_work_and_personal_email_apart():
+    def lusha(request: httpx.Request) -> httpx.Response:
+        data = {
+            "emailAddresses": [
+                {"email": "omar.khaled@gmail.com", "emailType": "personal"},
+                {"email": "omar@smile-dental.sa", "emailType": "work"},
+            ],
+            "company": {"name": "Smile Dental Clinic"},
+        }
+        return httpx.Response(200, json={"contact": {"data": data}})
+
+    dm = DecisionMaker("Omar Khaled", "Owner", "website", "u", "e", 0.5)
+    args = {"domain": None, "company": "Smile Dental", "country": "SA"}
+    assert await people_finders.find_contact("lusha", _ctx([]), dm, **args, transport=httpx.MockTransport(lusha))
+    assert dm.email == "omar@smile-dental.sa" and dm.personal_email == "omar.khaled@gmail.com"
+    assert not dm.complete  # no phone yet: the pipeline asks the next finder
+    # Asking again adds nothing new, so the finder reports no progress.
+    assert not await people_finders.find_contact("lusha", _ctx([]), dm, **args, transport=httpx.MockTransport(lusha))
+
+
+def test_a_free_mail_address_is_the_persons_own_mailbox():
+    dm = DecisionMaker("Omar Khaled", "Owner", "website", "u", "e", 0.5)
+    assert dm.set_channel("email", "omar.khaled@gmail.com", "website")
+    assert dm.email is None and dm.personal_email == "omar.khaled@gmail.com" and dm.has_direct_contact
+    dm.set_channel("email", "omar@smile-dental.sa", "website")
+    dm.set_channel("phone", "+966501112233", "website")
+    assert dm.complete
+
+
+async def test_apollo_asks_for_personal_emails():
+    def apollo(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        assert body["reveal_personal_emails"] is True
+        person = {"title": "Founder", "personal_emails": ["omar.k@outlook.com"], "email_status": "unavailable"}
+        return httpx.Response(200, json={"person": person})
+
+    dm = DecisionMaker("Omar Khaled", "Founder", "website", "u", "e", 0.5)
+    assert await people_finders.find_contact(
+        "apollo",
+        _ctx([]),
+        dm,
+        domain="smile-dental.sa",
+        company="Smile",
+        country="SA",
+        transport=httpx.MockTransport(apollo),
+    )
+    assert dm.personal_email == "omar.k@outlook.com" and dm.email is None

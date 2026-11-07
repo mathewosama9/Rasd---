@@ -21,6 +21,16 @@ TEXT: dict[str, dict[str, tuple[str, str]]] = {
             "وجدنا {found} نشاطاً تجارياً، منها {qualified} مناسب لك. افتح البحث لترى أفضل العملاء.",
         ),
     },
+    "campaign_first_ready": {
+        "en": (
+            "Your first clients are ready: {name}",
+            "{ready} clients are ready to contact now. The search is still running and more are on the way.",
+        ),
+        "ar": (
+            "أول العملاء جاهزون: {name}",
+            "عملاء جاهزون للتواصل الآن: {ready}. البحث مستمر والمزيد في الطريق.",
+        ),
+    },
     "campaign_failed": {
         "en": (
             "Search could not finish: {name}",

@@ -3,9 +3,10 @@
 One web search per missing platform (`"<name>" <city> site:instagram.com`). A hit is accepted only when it
 clearly belongs to the business: its website domain or phone number appears in the result (strong), or the
 result title/handle carries the business's distinctive name tokens (weaker, flagged for manual review).
-Search goes through the official Brave Search API only, so it runs when a Brave key is connected.
+Search goes through Serper first, then the official Brave Search API.
 """
 
+import logging
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -13,9 +14,11 @@ from urllib.parse import urlparse
 
 import httpx
 
-from app.research import brave_keys
+from app.research import brave_keys, serper
 from app.research.enrichment.contacts import social_profile_url
 from app.research.geo import Place
+
+log = logging.getLogger(__name__)
 
 SEARCH_PLATFORMS = {
     "instagram": "instagram.com",
@@ -186,9 +189,21 @@ async def web_search(
     offset: int = 0,
     place: Place | None = None,
 ) -> list[SearchHit]:
-    """Run one query through the official Brave Search API (the only search backend; it needs a key).
+    """Run one query through Serper when it is available, else the official Brave Search API.
     `brave_key` may hold several keys (comma/newline separated), rotated when one is rejected or limited.
     `country` is a Brave country code (catalog `brave_country`, "ALL" for markets Brave has no code for)."""
+    if serper.available():
+        known = country if country and country != "ALL" else None
+        gl = known or (place.country if place else None)
+        try:
+            results = await serper.search(query, gl=gl, num=count, page=offset + 1, transport=transport)
+        except serper.SerperUnavailable as exc:
+            log.info("serper failed, trying brave", extra={"error": str(exc)[:200]})
+        else:
+            log.info("web search served", extra={"source": "serper"})
+            return [SearchHit(r["url"], r["title"], r["description"]) for r in results]
+    if brave_key == serper.SERPER_ONLY:
+        raise SearchBlocked("Serper is unavailable and no Brave key is connected")
     params: dict = {"q": query, "count": count, "result_filter": "web"}
     if country:
         params["country"] = country  # "ALL" too: without it Brave assumes the US

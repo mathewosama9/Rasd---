@@ -6,6 +6,7 @@ A challenge/captcha page raises `ScrapeBlocked`; it is never solved or evaded.
 
 import asyncio
 import logging
+import os
 import random
 from typing import Any, Protocol
 
@@ -28,7 +29,46 @@ class PageSource(Protocol):
 
 
 class BrowserUnavailable(Exception):
-    pass
+    """Chromium cannot run now. The message is short and safe to show users; details go to the log."""
+
+    def __init__(self, message: str, reason: str = "launch_failed") -> None:
+        super().__init__(message)
+        self.reason = reason  # busy | not_installed | launch_failed
+
+
+# Waits before relaunching after a failed start (a full account frees threads within seconds to minutes).
+LAUNCH_RETRY_WAITS = (5, 15, 30, 60, 120)
+# Launch failures caused by the account running out of threads (EAGAIN, then Chromium aborts).
+_BUSY_MARKERS = ("Resource temporarily unavailable", "Received signal 6", "signal=SIGABRT")
+
+
+def _account_threads() -> int:
+    """Threads of every process this user owns (Linux /proc)."""
+    uid, total = os.getuid(), 0
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            if os.stat(f"/proc/{pid}").st_uid != uid:
+                continue
+            with open(f"/proc/{pid}/status") as f:
+                total += next(int(line.split()[1]) for line in f if line.startswith("Threads:"))
+        except (OSError, StopIteration, ValueError):
+            continue  # exited meanwhile
+    return total
+
+
+async def _wait_for_thread_room() -> None:
+    s = get_settings()
+    if not s.scraper_account_thread_cap:
+        return
+    for _ in range(max(1, s.scraper_thread_wait_seconds // 5)):
+        used = _account_threads()
+        if used + s.scraper_browser_threads <= s.scraper_account_thread_cap:
+            return
+        await asyncio.sleep(5)
+    log.warning("no thread room for Chromium", extra={"threads": used, "cap": s.scraper_account_thread_cap})
+    raise BrowserUnavailable("The server is busy right now", reason="busy")
 
 
 class BrowserSession:
@@ -60,14 +100,38 @@ class BrowserSession:
         try:
             from playwright.async_api import async_playwright
         except ImportError as exc:  # pragma: no cover - depends on image
-            raise BrowserUnavailable("Playwright is not installed in this worker image") from exc
+            raise BrowserUnavailable("The browser is not installed on this server", reason="not_installed") from exc
         s = get_settings()
-        self._pw = await async_playwright().start()
-        try:
-            self._browser = await self._pw.chromium.launch(headless=s.scraper_headless, args=s.scraper_browser_args)
-        except Exception as exc:  # noqa: BLE001 - missing browser binary etc.
-            await self._pw.stop()
-            raise BrowserUnavailable(f"Chromium could not start: {exc}") from exc
+        remote = s.scraper_browser_endpoint.strip()
+        for attempt in range(len(LAUNCH_RETRY_WAITS) + 1):
+            if not remote:  # a remote browser uses none of this account's threads
+                await _wait_for_thread_room()
+            self._pw = await async_playwright().start()
+            try:
+                if remote:
+                    connect = (
+                        self._pw.chromium.connect_over_cdp
+                        if s.scraper_browser_protocol == "cdp"
+                        else self._pw.chromium.connect
+                    )
+                    self._browser = await connect(remote, timeout=s.scraper_page_timeout_seconds * 1000)
+                else:
+                    self._browser = await self._pw.chromium.launch(
+                        headless=s.scraper_headless, args=s.scraper_browser_args
+                    )
+                break
+            except Exception as exc:  # noqa: BLE001 - missing binary, or no threads left (pthread_create EAGAIN)
+                await self._pw.stop()
+                self._pw = None
+                # Playwright puts the whole browser log in the message: keep it in our log, not in the activity feed.
+                log.warning("chromium launch failed", extra={"attempt": attempt + 1, "detail": str(exc)[:4000]})
+                if attempt == len(LAUNCH_RETRY_WAITS):
+                    busy = any(m in str(exc) for m in _BUSY_MARKERS)
+                    raise BrowserUnavailable(
+                        "The server is busy right now" if busy else "The browser could not start",
+                        reason="busy" if busy else "launch_failed",
+                    ) from exc
+                await asyncio.sleep(LAUNCH_RETRY_WAITS[attempt])
         self._context = await self._browser.new_context(**self._context_options())
         self._context.set_default_timeout(s.scraper_page_timeout_seconds * 1000)
         self._page = await self._context.new_page()

@@ -27,6 +27,9 @@ export const campaignSchema = z.object({
   characteristics: list,
   services: z.array(z.string()).max(10),
   nl_query: z.string().max(2000).optional(),
+  // What the parsed request says a match must and must not be; read by the relevance check.
+  must_be: z.string().max(300).optional(),
+  must_not_be: z.array(z.string()).max(20).optional(),
   target_count: z.coerce.number().int().min(1).max(500),
 });
 
@@ -78,6 +81,7 @@ export function toApiPayload(v: CampaignFormValues, start: boolean) {
     characteristics: v.characteristics,
     services: v.services,
     nl_query: v.nl_query || null,
+    research_spec: { must_be: v.must_be ?? "", must_not_be: v.must_not_be ?? [] },
     settings: { target_count: v.target_count },
     start,
   };

@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useSyncExternalStore } from "react";
+import { Direction } from "radix-ui";
 
 import { dictionaries, type Dictionary, type Locale } from "./dictionaries";
 
@@ -148,7 +149,12 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
       eventText: (data, fallback) => renderEvent(t, data, fallback ?? ""),
     };
   }, [locale, setLocale]);
-  return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
+  // Radix primitives (Tabs, menus, tooltips…) default to LTR unless told otherwise.
+  return (
+    <I18nContext.Provider value={value}>
+      <Direction.DirectionProvider dir={value.dir}>{children}</Direction.DirectionProvider>
+    </I18nContext.Provider>
+  );
 }
 
 export function useI18n(): I18nValue {

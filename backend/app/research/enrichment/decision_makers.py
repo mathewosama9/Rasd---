@@ -18,7 +18,7 @@ import httpx
 from pydantic import BaseModel, Field
 from selectolax.lexbor import LexborHTMLParser as HTMLParser
 
-from app.research.enrichment.contacts import EMAIL_RE, ROLE_PREFIXES, find_phones, social_profile_url
+from app.research.enrichment.contacts import EMAIL_RE, FREE_MAIL, ROLE_PREFIXES, find_phones, social_profile_url
 from app.research.enrichment.normalize import normalize_domain, normalize_email, normalize_phone
 from app.research.enrichment.social_search import _GENERIC as _GENERIC_WORDS
 from app.research.enrichment.social_search import SearchHit, _fold, _squash, name_tokens, web_search
@@ -217,6 +217,7 @@ class DecisionMaker:
     # Direct channels for this person (not the business's general lines).
     phone: str | None = None
     whatsapp: str | None = None
+    personal_email: str | None = None  # their own mailbox (gmail, outlook...), apart from the work address
     profiles: dict[str, str] = field(default_factory=dict)  # platform -> the person's own profile URL
     channel_sources: dict[str, str] = field(default_factory=dict)  # "email"/"phone"/"whatsapp" -> provider key
     channel_urls: dict[str, str] = field(default_factory=dict)  # "email"/"phone"/"whatsapp" -> where it was seen
@@ -231,10 +232,18 @@ class DecisionMaker:
 
     @property
     def has_direct_contact(self) -> bool:
-        return bool(self.email or self.phone or self.whatsapp)
+        return bool(self.email or self.phone or self.whatsapp or self.personal_email)
+
+    @property
+    def complete(self) -> bool:
+        """Work email, personal email and phone all known: nothing left to look for."""
+        return bool(self.email and self.personal_email and (self.phone or self.whatsapp))
 
     def set_channel(self, kind: str, value: str | None, provider: str, url: str | None = None) -> bool:
-        """Record a direct channel ("email"/"phone"/"whatsapp") unless one is already known. True if added."""
+        """Record a direct channel ("email"/"personal_email"/"phone"/"whatsapp") unless one is already known.
+        An address on a free mail service is the person's own mailbox, whatever field it came in. True if added."""
+        if kind == "email" and value and is_personal_mailbox(value):
+            kind = "personal_email"
         if not value or getattr(self, kind):
             return False
         setattr(self, kind, value)
@@ -250,6 +259,11 @@ class DecisionMaker:
     @property
     def rank(self) -> int:
         return role_rank(self.role)
+
+
+def is_personal_mailbox(email: str) -> bool:
+    """gmail.com, outlook.com...: a person's own mailbox, not a company address."""
+    return email.rsplit("@", 1)[-1].lower() in FREE_MAIL
 
 
 def _snippet(text: str, needle: str, width: int = 90) -> str:
@@ -872,7 +886,7 @@ def merge(people: list[DecisionMaker], preferred: tuple[str, ...] | list[str] = 
             cur.confidence = min(0.9, max(cur.confidence, p.confidence) + 0.1)
         if p.rank > cur.rank:
             cur.role = p.role
-        for kind in ("email", "phone", "whatsapp"):
+        for kind in ("email", "personal_email", "phone", "whatsapp"):
             if getattr(p, kind):
                 cur.set_channel(kind, getattr(p, kind), p.channel_sources.get(kind, p.source), p.channel_urls.get(kind))
         cur.linkedin_url = cur.linkedin_url or p.linkedin_url

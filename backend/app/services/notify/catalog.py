@@ -34,6 +34,8 @@ KINDS: dict[str, Kind] = {
     for k in (
         Kind("campaign_completed", "campaigns", _ALL),
         Kind("campaign_failed", "campaigns", _ALL),
+        # No email: campaign_completed follows shortly, and one search should not send two emails.
+        Kind("campaign_first_ready", "campaigns", _APP_TG),
         Kind("credits_low", "billing", _ALL),
         Kind("credits_exhausted", "billing", _ALL),
         Kind("credits_added", "billing", _ALL),

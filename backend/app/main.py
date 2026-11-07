@@ -44,8 +44,10 @@ def create_app() -> FastAPI:
         title="Rasd API",
         version="0.1.0",
         description="B2B lead discovery, enrichment, AI analysis and scoring. All endpoints are under /api/v1.",
-        docs_url="/api/docs",
-        openapi_url="/api/openapi.json",
+        # Never in production: the schema is a map of every route, admin ones included.
+        docs_url=None if get_settings().environment == "production" else "/api/docs",
+        redoc_url=None,
+        openapi_url=None if get_settings().environment == "production" else "/api/openapi.json",
     )
     limiter = Limiter(
         key_func=get_remote_address,

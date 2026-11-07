@@ -49,6 +49,12 @@ export interface CampaignStats {
   enriched?: number;
   analyzed?: number;
   scored?: number;
+  /** Leads the customer can already use: researched, or scored when research is off. */
+  ready?: number;
+  /** Names of the latest companies found while discovery runs. */
+  recent_found?: string[];
+  /** Rough time left; null until there is a measured or historical pace. */
+  eta_seconds?: number | null;
   qualified?: number;
   high_priority?: number;
   lead_errors?: number;
@@ -126,7 +132,7 @@ export interface LeadRow {
   has_verified_contact: boolean;
   is_demo: boolean;
   sources: string[];
-  campaigns: { id: string; name: string; score: number | null }[];
+  campaigns: { id: string; name: string; score: number | null; ready?: boolean }[];
   tags: string[];
   outreach_eligible: boolean;
   updated_at: string;

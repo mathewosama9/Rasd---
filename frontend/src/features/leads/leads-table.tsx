@@ -17,6 +17,7 @@ import { useLeads, useMeta, useServiceName } from "@/hooks/queries";
 import { useI18n } from "@/i18n/provider";
 import { api, download } from "@/lib/api";
 import { cn, formatDate } from "@/lib/utils";
+import type { LeadRow } from "@/types/api";
 
 export const manualLeadSchema = z.object({
   name: z.string().trim().min(1).max(300),
@@ -88,10 +89,13 @@ export function LeadsTable({
   campaignId,
   crmStatus = "",
   compact = false,
+  running = false,
 }: {
   campaignId?: string;
   crmStatus?: string;
   compact?: boolean;
+  /** Campaign still running: mark each row "ready" (scored in this campaign) or "researching". */
+  running?: boolean;
 }) {
   const { t, locale, label, source } = useI18n();
   const meta = useMeta();
@@ -121,9 +125,24 @@ export function LeadsTable({
     campaign_id: campaignId,
     page,
     page_size: pageSize,
-    ...sort,
+    // While a campaign runs, usable leads come first unless the customer chose another order.
+    ...(running && campaignId && sort.sort === "score" && sort.order === "desc" ? { sort: "ready", order: "desc" } : sort),
   };
   const { data, isLoading, error, refetch, isFetching } = useLeads(query);
+  const isReady = (l: LeadRow) => l.campaigns.some((c) => c.id === campaignId && c.ready);
+  const readyBadge = (l: LeadRow) =>
+    running && campaignId ? (
+      isReady(l) ? (
+        <Badge tone="green">
+          <BadgeCheck className="size-3" aria-hidden /> {t.monitor.ready}
+        </Badge>
+      ) : (
+        <Badge tone="neutral">
+          <Spinner className="size-3" /> {t.monitor.searching}
+        </Badge>
+      )
+    ) : null;
+  const pendingRow = (l: LeadRow) => running && !!campaignId && !isReady(l);
   const activeFilters = Object.entries(filters).filter(([k, v]) => k !== "q" && v !== "").length;
 
   const bulk = useMutation({
@@ -240,14 +259,14 @@ export function LeadsTable({
       ) : error ? (
         <ErrorState error={error} onRetry={() => refetch()} />
       ) : !data || data.items.length === 0 ? (
-        <EmptyState title={t.common.empty} />
+        running ? <LoadingState rows={4} /> : <EmptyState title={t.common.empty} />
       ) : (
         <Card className={isFetching ? "opacity-80 transition-opacity" : undefined}>
           {/* Phones: one tappable card per lead; the 11-column table only from md up. */}
           <ul className="divide-y md:hidden">
             {data.items.map((l) => (
               <li key={l.id}>
-                <Link href={`/app/leads/${l.id}`} className="flex items-start gap-3 p-4 transition-colors active:bg-muted">
+                <Link href={`/app/leads/${l.id}`} className={cn("flex items-start gap-3 p-4 transition-colors active:bg-muted", pendingRow(l) && "opacity-60")}>
                   <ScorePill score={l.latest_score} />
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-medium">{l.name}</p>
@@ -255,6 +274,7 @@ export function LeadsTable({
                       {[l.industry ? industryName(l.industry) : null, l.city, l.country].filter(Boolean).join(" · ") || "—"}
                     </p>
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      {readyBadge(l)}
                       <PriorityBadge priority={l.latest_priority} />
                       {crmBadge(l.crm_status)}
                       <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
@@ -301,7 +321,7 @@ export function LeadsTable({
               </thead>
               <tbody>
                 {data.items.map((l) => (
-                  <tr key={l.id} className="border-b last:border-0 hover:bg-muted/40">
+                  <tr key={l.id} className={cn("border-b last:border-0 hover:bg-muted/40", pendingRow(l) && "opacity-60")}>
                     <Td>
                       <Checkbox
                         aria-label={`${t.common.select} ${l.name}`}
@@ -317,6 +337,7 @@ export function LeadsTable({
                             {l.normalized_domain ?? l.website_url}<ExternalLink className="size-3" />
                           </a>
                         ) : null}
+                        {readyBadge(l)}
                         {l.is_demo ? <DemoBadge /> : null}
                         {l.tags.map((tag) => <Badge key={tag} tone="indigo">{tag}</Badge>)}
                       </div>

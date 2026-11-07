@@ -1,11 +1,13 @@
 "use client";
 
-import { AlertTriangle, CheckCircle2, CircleDot, Info, Radio, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronDown, CircleDot, Clock, Gamepad2, Info, Radio, XCircle } from "lucide-react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { DemoBadge, StatusBadge } from "@/components/badges";
 import { PageHeader } from "@/components/layout/app-shell";
+import { Button } from "@/components/ui/button";
 import { Badge, Card, CardContent, CardHeader, CardTitle, Progress } from "@/components/ui/primitives";
 import { ErrorState, LoadingState } from "@/components/ui/states";
 import { OutOfCredits } from "@/features/billing/out-of-credits";
@@ -15,6 +17,11 @@ import { formatDate, formatMoney } from "@/lib/utils";
 
 import { LeadsTable } from "../leads/leads-table";
 import { CampaignActions } from "./actions";
+import { customerStep, CustomerSteps, formatEta } from "./customer-steps";
+import { notifyCampaignDone, WaitCard } from "./wait-card";
+
+// The game is optional and only loaded when the customer opens it.
+const RadarHunt = dynamic(() => import("./radar-hunt"), { ssr: false });
 
 const STAGES = ["discovery", "normalization", "deduplication", "company_enrichment", "contact_enrichment", "ai_analysis", "lead_scoring", "done"];
 
@@ -34,9 +41,21 @@ export function CampaignMonitor({ id }: { id: string }) {
   const { data: meta } = useMeta();
   const { campaign, events, live, transport } = useCampaignLive(id);
   const logRef = useRef<HTMLOListElement>(null);
+  const [gameOpen, setGameOpen] = useState(false);
   useEffect(() => {
     logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
   }, [events.length]);
+
+  // Finished while the tab was in the background: browser notification + tab title.
+  const status = campaign.data?.status;
+  const prevStatus = useRef(status);
+  useEffect(() => {
+    const was = prevStatus.current;
+    prevStatus.current = status;
+    if (was && status && ACTIVE.includes(was) && (status === "completed" || status === "partially_completed")) {
+      notifyCampaignDone(t.monitor.doneNotifyTitle, t.monitor.doneNotifyBody, t.monitor.doneTab, `/app/campaigns/${id}`);
+    }
+  }, [status, id, t]);
 
   if (campaign.isLoading) return <LoadingState rows={6} />;
   if (campaign.error || !campaign.data) return <ErrorState error={campaign.error} onRetry={() => campaign.refetch()} />;
@@ -47,6 +66,12 @@ export function CampaignMonitor({ id }: { id: string }) {
   const warnings = events.filter((e) => e.level !== "info");
   const ind = meta?.industries.find((x) => x.key === c.industry);
   const industryName = ind ? (locale === "ar" ? ind.ar : ind.en) : label(c.industry);
+  const finished = c.status === "completed" || c.status === "partially_completed";
+  // Failed and cancelled runs also end on stage "done"; four ticks would claim the work was finished.
+  const stopped = c.status === "failed" || c.status === "cancelled";
+  const readyCount = s.ready ?? 0;
+  const recentFound = running && customerStep(c.stage) <= 1 ? (s.recent_found ?? []) : [];
+  const viewResults = () => document.getElementById("campaign-results")?.scrollIntoView({ behavior: "smooth", block: "start" });
 
   return (
     <div className="space-y-6">
@@ -73,6 +98,42 @@ export function CampaignMonitor({ id }: { id: string }) {
           <CardTitle>{t.campaigns.monitor}</CardTitle>
         </CardHeader>
         <CardContent className="space-y-5">
+          {/* Customers see four plain-language steps; platform admins keep the eight technical stages. */}
+          {!platformAdmin && !stopped ? <CustomerSteps stage={c.stage} finished={c.stage === "done" || finished} /> : null}
+          {running ? (
+            <div className="grid grid-cols-2 gap-3">
+              <div className="rounded-lg border bg-card p-4">
+                <p className="text-xs text-muted-foreground">{t.monitor.foundSoFar}</p>
+                <p className="mt-1 text-3xl font-bold tabular-nums text-rasd-600 dark:text-rasd-300">{s.discovered ?? 0}</p>
+              </div>
+              <div className="rounded-lg border bg-card p-4">
+                <p className="text-xs text-muted-foreground">{t.monitor.readyCount}</p>
+                <p className="mt-1 text-3xl font-bold tabular-nums">
+                  {readyCount}
+                  <span className="text-base font-normal text-muted-foreground"> / {s.unique_leads || (s.target ?? c.settings.target_count)}</span>
+                </p>
+              </div>
+            </div>
+          ) : null}
+          {running && s.eta_seconds ? (
+            <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
+              <Clock className="size-4" aria-hidden /> {t.monitor.timeLeft}: <b className="font-medium text-foreground">{formatEta(s.eta_seconds, locale)}</b>
+            </p>
+          ) : null}
+          {recentFound.length ? (
+            <div>
+              <p className="mb-1.5 text-xs text-muted-foreground">{t.monitor.recentFound}</p>
+              <ul className="flex flex-wrap gap-1.5">
+                {[...recentFound].reverse().map((name, i) => (
+                  <li key={`${name}-${i}`}>
+                    <Badge tone="neutral">{name}</Badge>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {running ? <WaitCard /> : null}
+          {platformAdmin ? (
           <ol className="flex flex-wrap gap-1.5" aria-label={t.campaigns.currentStage}>
             {STAGES.map((st, i) => {
               const done = c.stage === "done" || (stageIdx >= 0 && i < stageIdx);
@@ -87,6 +148,7 @@ export function CampaignMonitor({ id }: { id: string }) {
               );
             })}
           </ol>
+          ) : null}
           <div>
             <div className="mb-1.5 flex justify-between text-xs text-muted-foreground">
               <span>
@@ -162,6 +224,26 @@ export function CampaignMonitor({ id }: { id: string }) {
         </CardContent>
       </Card>
 
+      {running || c.status === "paused" || (gameOpen && finished) ? (
+        <Card>
+          <CardHeader className="flex-row items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Gamepad2 className="size-5 text-rasd-600 dark:text-rasd-300" aria-hidden />
+              <CardTitle>{t.game.title}</CardTitle>
+            </div>
+            <Button size="sm" variant={gameOpen ? "ghost" : "outline"} onClick={() => setGameOpen((v) => !v)} aria-expanded={gameOpen}>
+              {gameOpen ? t.game.hide : t.game.show}
+              <ChevronDown className={gameOpen ? "rotate-180 transition-transform" : "transition-transform"} aria-hidden />
+            </Button>
+          </CardHeader>
+          {gameOpen ? (
+            <CardContent>
+              <RadarHunt readyCount={readyCount} finished={finished} onViewResults={viewResults} />
+            </CardContent>
+          ) : null}
+        </Card>
+      ) : null}
+
       <div className="grid gap-4 xl:grid-cols-3">
         <Card className="xl:col-span-1">
           <CardHeader>
@@ -189,7 +271,7 @@ export function CampaignMonitor({ id }: { id: string }) {
             </ol>
           </CardContent>
         </Card>
-        <Card className="xl:col-span-2">
+        <Card id="campaign-results" className="scroll-mt-20 xl:col-span-2">
           <CardHeader className="flex-row items-center justify-between">
             <CardTitle>{t.campaigns.results}</CardTitle>
             <Link href={`/app/leads?campaign_id=${c.id}`} className="text-xs text-primary hover:underline">
@@ -197,7 +279,7 @@ export function CampaignMonitor({ id }: { id: string }) {
             </Link>
           </CardHeader>
           <CardContent>
-            <LeadsTable campaignId={c.id} compact />
+            <LeadsTable campaignId={c.id} compact running={running} />
           </CardContent>
         </Card>
       </div>

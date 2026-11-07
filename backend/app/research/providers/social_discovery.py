@@ -15,7 +15,7 @@ import httpx
 
 from app.core.config import get_settings
 from app.models.enums import ProviderStatus
-from app.research import geo
+from app.research import geo, serper
 from app.research.catalog import COUNTRIES, country_names, industry_terms, is_arabic, place_names
 from app.research.enrichment.contacts import EMAIL_RE, social_profile_url
 from app.research.enrichment.normalize import normalize_phone
@@ -116,12 +116,12 @@ class SocialDiscoveryProvider:
         self._pause = pause  # Brave's base plans allow about one request per second
 
     def state(self, ctx: ProviderContext) -> ProviderState:
-        if not ctx.credentials.get("api_key"):
+        if not serper.search_key(ctx.credentials.get("api_key")):
             return ProviderState(ProviderStatus.REQUIRES_API_KEY, "Uses the Brave Search key; connect Brave first.")
         return ProviderState(ProviderStatus.CONNECTED)
 
     async def search_businesses(self, query: SearchQuery, ctx: ProviderContext) -> list[BusinessCandidate]:
-        key = ctx.credentials.get("api_key")
+        key = serper.search_key(ctx.credentials.get("api_key"))
         if not key:
             raise ProviderError("Social discovery needs a Brave Search key")
         s = get_settings()

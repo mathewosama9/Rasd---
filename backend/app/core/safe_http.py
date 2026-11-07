@@ -194,6 +194,12 @@ class SafeFetcher:
         rp = self._robots[origin]
         return True if rp is None else rp.can_fetch(self.user_agent, url)
 
+    def crawl_delay(self, url: str) -> float:
+        """Seconds robots.txt asks for between requests to this site, once a page of it was fetched."""
+        parsed = urlparse(url)
+        rp = self._robots.get(f"{parsed.scheme}://{parsed.netloc}")
+        return float((rp.crawl_delay(self.user_agent) if rp is not None else None) or 0)
+
     async def _raw_get(self, url: str, limit: int | None = None) -> FetchResult:
         limit = limit or self.max_bytes
         current = await self._check(url)

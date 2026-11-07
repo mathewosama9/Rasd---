@@ -1,0 +1,129 @@
+# VPS deploy, from the repo root:
+#   docker compose -f docker-compose.yml -f infrastructure/vps/docker-compose.vps.yml up -d --build
+# Caddy is the only public entry point and terminates TLS. The bot has its own profile because one token cannot
+# be polled from two servers: start it with `--profile bot` only after the old server's bot is stopped.
+name: rasd
+
+x-locked: &locked
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+
+x-redis-env: &redis-env
+  REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/0
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    security_opt: ["no-new-privileges:true"]
+    oom_score_adj: -500 # if memory runs out, the kernel kills a scraper before the database
+    mem_limit: 5g
+    shm_size: 512mb
+    # Sized for 16 GB of RAM shared with the app, on NVMe.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=2GB
+      - -c
+      - effective_cache_size=8GB
+      - -c
+      - work_mem=16MB
+      - -c
+      - maintenance_work_mem=256MB
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - effective_io_concurrency=200
+      - -c
+      - wal_compression=on
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+  redis:
+    security_opt: ["no-new-privileges:true"]
+    oom_score_adj: -500
+    mem_limit: 1g
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+  migrate:
+    <<: *locked
+    image: rasd-backend
+    environment: *redis-env
+  api:
+    <<: *locked
+    image: rasd-backend
+    mem_limit: 2g
+    ports: !reset []
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "3", "--proxy-headers", "--forwarded-allow-ips", "*"]
+    environment:
+      <<: *redis-env
+      ENVIRONMENT: production
+  worker:
+    <<: *locked
+    image: rasd-worker
+    init: true # reaps Chromium's child processes
+    # Scraping uses whatever CPU the site leaves free, and cannot take the site down with its memory.
+    cpu_shares: 256
+    mem_limit: 8g
+    oom_score_adj: 500
+    environment: *redis-env
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "-Q", "research,default", "--concurrency", "${WORKER_CONCURRENCY:-3}", "--max-tasks-per-child", "50", "-l", "info"]
+  login-browser:
+    <<: *locked
+    image: rasd-login-browser
+    init: true
+    mem_limit: 2g
+    oom_score_adj: 500
+  notify:
+    <<: *locked
+    image: rasd-worker
+    mem_limit: 1g
+    env_file: .env
+    environment:
+      <<: *redis-env
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      FRONTEND_URL: ${FRONTEND_URL}
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "-Q", "notify", "--pool", "solo", "-n", "notify@%h", "-l", "info"]
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.workers.celery_app inspect ping -d notify@$$HOSTNAME --timeout 5 | grep -q pong"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+  beat:
+    <<: *locked
+    image: rasd-backend
+    mem_limit: 512m
+    environment: *redis-env
+  frontend:
+    <<: *locked
+    mem_limit: 1g
+    ports: !reset []
+  telegram:
+    <<: *locked
+    profiles: [bot]
+    environment:
+      REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/2
+  caddy:
+    image: caddy:2-alpine
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    mem_limit: 512m
+    restart: unless-stopped
+    depends_on: [api, frontend]
+    ports: ["80:80", "443:443", "443:443/udp"] # UDP is HTTP/3
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?}
+    volumes:
+      - ./infrastructure/vps/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+
+volumes:
+  caddy_data:

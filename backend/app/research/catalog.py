@@ -1,10 +1,15 @@
 """Reference data: markets, industries and service-provider categories in English and Arabic.
 
 Countries and industries are data, not code: add an entry here to support a new market or industry. Free-text
-industries still work everywhere; the AI search planner (analysis/ai_service.plan_search) fills in their terms.
+industries still work everywhere; the research spec (analysis/ai_service.parse_research_spec) supplies their
+search keywords and what they must and must not be.
 """
 
+import re
 from typing import NotRequired, TypedDict
+
+from app.research.directory_sites import Site, sites_for
+from app.research.industry_rules import RULES, TERMS_FR, Rule
 
 
 class Country(TypedDict):
@@ -214,6 +219,7 @@ class Industry(TypedDict):
     terms_en: list[str]
     terms_ar: list[str]
     osm: NotRequired[list[tuple[str, str]]]
+    hidden: NotRequired[bool]  # old campaigns only, not in pickers
 
 
 INDUSTRY_GROUPS: dict[str, dict[str, str]] = {
@@ -244,10 +250,13 @@ def _ind(
     terms_en: list[str],
     terms_ar: list[str],
     osm: list[tuple[str, str]] | None = None,
+    hidden: bool = False,
 ) -> Industry:
     item: Industry = {"key": key, "group": group, "en": en, "ar": ar, "terms_en": terms_en, "terms_ar": terms_ar}
     if osm:
         item["osm"] = osm
+    if hidden:
+        item["hidden"] = True
     return item
 
 
@@ -314,11 +323,20 @@ INDUSTRIES: dict[str, Industry] = {
         _ind(
             "optics",
             "health",
-            "Opticians & Eye Clinics",
-            "النظارات وعيادات العيون",
-            ["optician", "eye clinic"],
-            ["محل نظارات", "بصريات", "عيادة عيون"],
-            [("shop", "optician"), ("healthcare", "optometrist")],
+            "Opticians",
+            "محلات النظارات",
+            ["optician", "eyewear store"],
+            ["محل نظارات", "بصريات", "نظارات طبية"],
+            [("shop", "optician")],
+        ),
+        _ind(
+            "eye_clinics",
+            "health",
+            "Eye Clinics",
+            "عيادات العيون",
+            ["eye clinic", "ophthalmology center"],
+            ["عيادة عيون", "مركز عيون", "طبيب عيون"],
+            [("healthcare", "optometrist")],
         ),
         _ind(
             "psychology",
@@ -332,11 +350,20 @@ INDUSTRIES: dict[str, Industry] = {
         _ind(
             "veterinary",
             "health",
-            "Veterinary & Pets",
-            "العيادات البيطرية والحيوانات الأليفة",
-            ["veterinary clinic", "pet shop", "pet grooming"],
-            ["عيادة بيطرية", "محل حيوانات أليفة", "تجميل حيوانات"],
-            [("amenity", "veterinary"), ("shop", "pet|pet_grooming")],
+            "Veterinary Clinics",
+            "العيادات البيطرية",
+            ["veterinary clinic", "animal hospital"],
+            ["عيادة بيطرية", "مستشفى بيطري", "طبيب بيطري"],
+            [("amenity", "veterinary")],
+        ),
+        _ind(
+            "pet_shops",
+            "health",
+            "Pet Shops & Grooming",
+            "محلات الحيوانات الأليفة",
+            ["pet shop", "pet grooming"],
+            ["محل حيوانات أليفة", "مستلزمات حيوانات أليفة", "تجميل حيوانات"],
+            [("shop", "pet|pet_grooming")],
         ),
         # Food & beverage
         _ind(
@@ -344,9 +371,9 @@ INDUSTRIES: dict[str, Industry] = {
             "food",
             "Restaurants",
             "المطاعم",
-            ["restaurant", "cafe", "catering"],
-            ["مطعم", "مقهى", "تموين"],
-            [("amenity", "restaurant|cafe|fast_food")],
+            ["restaurant"],
+            ["مطعم", "مطاعم"],
+            [("amenity", "restaurant|fast_food")],
         ),
         _ind(
             "cafes",
@@ -461,7 +488,7 @@ INDUSTRIES: dict[str, Industry] = {
             "Bookstores & Stationery",
             "المكتبات والأدوات المكتبية",
             ["bookstore", "stationery store"],
-            ["مكتبة", "أدوات مكتبية"],
+            ["مكتبة كتب", "قرطاسية", "أدوات مكتبية"],
             [("shop", "books|stationery")],
         ),
         # Professional services
@@ -504,11 +531,20 @@ INDUSTRIES: dict[str, Industry] = {
         _ind(
             "finance",
             "professional",
-            "Finance & Exchange",
-            "التمويل والصرافة",
-            ["finance company", "exchange office"],
-            ["شركة تمويل", "صرافة"],
-            [("office", "financial|financial_advisor"), ("amenity", "bureau_de_change")],
+            "Finance Companies",
+            "شركات التمويل",
+            ["finance company", "investment company"],
+            ["شركة تمويل", "شركة استثمار"],
+            [("office", "financial|financial_advisor")],
+        ),
+        _ind(
+            "exchange_offices",
+            "professional",
+            "Exchange Offices",
+            "محلات الصرافة",
+            ["exchange office", "money transfer"],
+            ["صرافة", "تحويل أموال"],
+            [("amenity", "bureau_de_change")],
         ),
         _ind(
             "marketing_agencies",
@@ -550,11 +586,19 @@ INDUSTRIES: dict[str, Industry] = {
         _ind(
             "real_estate",
             "property",
-            "Real Estate",
-            "العقارات",
-            ["real estate agency", "property developer", "real estate brokerage"],
-            ["مكتب عقاري", "شركة تطوير عقاري", "وساطة عقارية"],
+            "Real Estate Agencies",
+            "المكاتب العقارية",
+            ["real estate agency", "real estate brokerage"],
+            ["مكتب عقاري", "وساطة عقارية"],
             [("office", "estate_agent|property_management")],
+        ),
+        _ind(
+            "real_estate_developers",
+            "property",
+            "Real Estate Developers",
+            "شركات التطوير العقاري",
+            ["real estate developer", "property developer"],
+            ["شركة تطوير عقاري", "مطور عقاري"],
         ),
         _ind(
             "construction",
@@ -585,13 +629,41 @@ INDUSTRIES: dict[str, Industry] = {
         ),
         # Education
         _ind(
+            "schools",
+            "education",
+            "Schools",
+            "المدارس",
+            ["school", "private school", "international school"],
+            ["مدرسة", "مدرسة أهلية", "مدرسة خاصة", "مدرسة عالمية"],
+            [("amenity", "school")],
+        ),
+        _ind(
+            "training_centers",
+            "education",
+            "Training Centers",
+            "مراكز التدريب",
+            ["training center", "professional training"],
+            ["مركز تدريب", "معهد تدريب", "مركز تدريب مهني"],
+            [("amenity", "training"), ("office", "educational_institution")],
+        ),
+        _ind(
+            "language_institutes",
+            "education",
+            "Language Institutes",
+            "معاهد اللغات",
+            ["language institute", "english language center"],
+            ["معهد لغات", "مركز لغات", "معهد لغة إنجليزية"],
+            [("amenity", "language_school")],
+        ),
+        _ind(
             "education",
             "education",
             "Schools & Institutes",
             "المدارس والمعاهد",
-            ["training center", "private school", "language institute"],
-            ["مركز تدريب", "مدرسة خاصة", "معهد لغات"],
-            [("amenity", "school|college|language_school|training"), ("office", "educational_institution")],
+            ["school", "training center", "language institute"],
+            ["مدرسة", "مركز تدريب", "معهد لغات"],
+            [("amenity", "school|language_school|training"), ("office", "educational_institution")],
+            hidden=True,
         ),
         _ind(
             "nurseries",
@@ -623,11 +695,28 @@ INDUSTRIES: dict[str, Industry] = {
         _ind(
             "beauty_salons",
             "beauty_fitness",
-            "Beauty & Spa",
-            "التجميل والسبا",
-            ["beauty salon", "spa", "aesthetic clinic"],
-            ["صالون تجميل", "سبا", "عيادة تجميل"],
-            [("shop", "beauty|hairdresser|cosmetics"), ("leisure", "spa"), ("amenity", "spa")],
+            "Beauty Salons",
+            "صالونات التجميل",
+            ["beauty salon", "ladies salon"],
+            ["صالون تجميل", "مشغل نسائي", "صالون نسائي"],
+            [("shop", "beauty|hairdresser")],
+        ),
+        _ind(
+            "spas",
+            "beauty_fitness",
+            "Spas & Massage",
+            "مراكز السبا والمساج",
+            ["spa", "massage center"],
+            ["سبا", "مركز مساج"],
+            [("leisure", "spa"), ("amenity", "spa")],
+        ),
+        _ind(
+            "aesthetic_clinics",
+            "beauty_fitness",
+            "Aesthetic Clinics",
+            "عيادات التجميل",
+            ["aesthetic clinic", "cosmetic clinic", "dermatology clinic"],
+            ["عيادة تجميل", "مركز تجميل طبي", "عيادة جلدية"],
         ),
         _ind(
             "barbershops",
@@ -660,11 +749,20 @@ INDUSTRIES: dict[str, Industry] = {
         _ind(
             "automotive",
             "auto",
-            "Car Dealers & Service",
-            "معارض وصيانة السيارات",
-            ["car dealership", "car service center"],
-            ["معرض سيارات", "مركز صيانة سيارات"],
-            [("shop", "car|car_repair|car_parts|tyres")],
+            "Car Dealers",
+            "معارض السيارات",
+            ["car dealership", "car showroom"],
+            ["معرض سيارات", "وكالة سيارات"],
+            [("shop", "car")],
+        ),
+        _ind(
+            "car_service",
+            "auto",
+            "Car Repair & Service",
+            "مراكز صيانة السيارات",
+            ["car service center", "auto repair"],
+            ["مركز صيانة سيارات", "ورشة سيارات"],
+            [("shop", "car_repair|tyres")],
         ),
         _ind(
             "car_rental",
@@ -733,11 +831,20 @@ INDUSTRIES: dict[str, Industry] = {
         _ind(
             "security_services",
             "industrial",
-            "Security & CCTV",
-            "الحراسة وكاميرات المراقبة",
-            ["security company", "CCTV installation"],
-            ["شركة حراسات أمنية", "كاميرات مراقبة"],
-            [("office", "security"), ("shop", "security")],
+            "Security Guards",
+            "شركات الحراسة",
+            ["security company", "security guards"],
+            ["شركة حراسات أمنية", "شركة أمن وحراسة"],
+            [("office", "security")],
+        ),
+        _ind(
+            "cctv_installers",
+            "industrial",
+            "CCTV & Alarm Systems",
+            "كاميرات المراقبة وأنظمة الإنذار",
+            ["CCTV installation", "security cameras company"],
+            ["كاميرات مراقبة", "تركيب كاميرات", "أنظمة إنذار"],
+            [("shop", "security")],
         ),
         # Logistics
         _ind(
@@ -774,7 +881,7 @@ INDUSTRIES: dict[str, Industry] = {
             "Travel & Umrah Agencies",
             "وكالات السفر والعمرة",
             ["travel agency", "umrah tours", "tour operator"],
-            ["وكالة سفر", "شركة سياحة", "عمرة"],
+            ["وكالة سفر", "شركة سياحة", "شركة عمرة", "حملات عمرة"],
             [("shop", "travel_agency"), ("office", "travel_agent")],
         ),
         # Tech & media
@@ -818,11 +925,19 @@ INDUSTRIES: dict[str, Industry] = {
         _ind(
             "cleaning",
             "home_services",
-            "Cleaning & Pest Control",
-            "التنظيف ومكافحة الحشرات",
-            ["cleaning company", "pest control"],
-            ["شركة تنظيف", "مكافحة حشرات"],
+            "Cleaning Companies",
+            "شركات التنظيف",
+            ["cleaning company", "cleaning services"],
+            ["شركة تنظيف", "خدمات تنظيف"],
             [("craft", "cleaning")],
+        ),
+        _ind(
+            "pest_control",
+            "home_services",
+            "Pest Control",
+            "مكافحة الحشرات",
+            ["pest control"],
+            ["مكافحة حشرات", "شركة رش مبيدات"],
         ),
         _ind(
             "laundry",
@@ -836,11 +951,37 @@ INDUSTRIES: dict[str, Industry] = {
         _ind(
             "maintenance",
             "home_services",
-            "Maintenance & AC",
-            "الصيانة والتكييف",
-            ["maintenance company", "AC repair", "plumber", "electrician"],
-            ["شركة صيانة", "صيانة مكيفات", "سباك", "كهربائي"],
-            [("craft", "hvac|plumber|electrician")],
+            "Maintenance Companies",
+            "شركات الصيانة",
+            ["maintenance company", "facility maintenance"],
+            ["شركة صيانة", "صيانة مباني"],
+        ),
+        _ind(
+            "ac_services",
+            "home_services",
+            "AC Installation & Repair",
+            "تركيب وصيانة التكييف",
+            ["AC repair", "air conditioning company"],
+            ["صيانة مكيفات", "تركيب تكييف", "شركة تكييف"],
+            [("craft", "hvac")],
+        ),
+        _ind(
+            "plumbers",
+            "home_services",
+            "Plumbers",
+            "السباكة",
+            ["plumber", "plumbing company"],
+            ["سباك", "شركة سباكة"],
+            [("craft", "plumber")],
+        ),
+        _ind(
+            "electricians",
+            "home_services",
+            "Electricians",
+            "الكهربائيون",
+            ["electrician", "electrical contractor"],
+            ["كهربائي", "مقاول كهرباء"],
+            [("craft", "electrician")],
         ),
         _ind(
             "solar_energy",
@@ -856,8 +997,16 @@ INDUSTRIES: dict[str, Industry] = {
             "agriculture",
             "Farms & Agriculture",
             "المزارع والزراعة",
-            ["farm", "agricultural company", "plant nursery"],
-            ["مزرعة", "شركة زراعية", "مشتل"],
+            ["farm", "agricultural company"],
+            ["مزرعة", "شركة زراعية"],
+        ),
+        _ind(
+            "plant_nurseries",
+            "agriculture",
+            "Plant Nurseries",
+            "المشاتل",
+            ["plant nursery", "garden center"],
+            ["مشتل", "مشتل نباتات"],
             [("shop", "garden_centre|agrarian")],
         ),
         # Organisations & workspaces
@@ -881,6 +1030,9 @@ INDUSTRIES: dict[str, Industry] = {
         ),
     ]
 }
+
+# What counts as a match for each industry (industry_rules.py); a search term alone never decides that.
+INDUSTRY_RULES: dict[str, Rule] = RULES
 
 # OpenStreetMap feature tags per industry (key, regex of values), used by the OSM provider.
 OSM_TAGS: dict[str, list[tuple[str, str]]] = {k: v["osm"] for k, v in INDUSTRIES.items() if v.get("osm")}
@@ -918,7 +1070,7 @@ PROVIDER_CATEGORIES: dict[str, ProviderCategory] = {
             ("E-commerce stores", "المتاجر الإلكترونية"),
             ("Custom systems (ERP / CRM)", "أنظمة مخصصة (ERP / CRM)"),
         ],
-        "targets": ["restaurants", "medical_clinics", "education", "real_estate", "wholesale", "automotive"],
+        "targets": ["restaurants", "medical_clinics", "schools", "real_estate", "wholesale", "automotive"],
     },
     "automation_ai": {
         "en": "Automation / AI solutions",
@@ -970,7 +1122,7 @@ PROVIDER_CATEGORIES: dict[str, ProviderCategory] = {
             ("Staff training", "تدريب الموظفين"),
             ("Quality certification (ISO)", "شهادات الجودة (ISO)"),
         ],
-        "targets": ["hospitals", "manufacturing", "construction", "hospitality", "education"],
+        "targets": ["hospitals", "manufacturing", "construction", "hospitality", "schools"],
     },
     "recruitment_hr": {
         "en": "Recruitment / HR services",
@@ -1006,7 +1158,7 @@ PROVIDER_CATEGORIES: dict[str, ProviderCategory] = {
             ("Maintenance contracts", "عقود الصيانة"),
             ("Pest control", "مكافحة الحشرات"),
         ],
-        "targets": ["restaurants", "hospitality", "medical_clinics", "education", "coworking", "supermarkets"],
+        "targets": ["restaurants", "hospitality", "medical_clinics", "schools", "coworking", "supermarkets"],
     },
     "printing_packaging": {
         "en": "Printing / packaging",
@@ -1046,46 +1198,73 @@ PROVIDER_CATEGORIES: dict[str, ProviderCategory] = {
             ("Networks & IT support", "الشبكات والدعم الفني"),
             ("Access control", "أنظمة التحكم في الدخول"),
         ],
-        "targets": ["supermarkets", "education", "hospitality", "manufacturing", "medical_clinics"],
+        "targets": ["supermarkets", "schools", "hospitality", "manufacturing", "medical_clinics"],
     },
     "other": {"en": "Other", "ar": "أخرى", "offerings": [], "targets": []},
 }
 
 
-# Directories whose listing pages the "directories" source reads: (country or "*", industry group or "*", site).
-# Extend without code through DIRECTORY_SITES="EG:education:example.com;SA:*:other.sa" (config.directory_sites).
-DIRECTORIES: list[tuple[str, str, str]] = [
-    ("EG", "*", "yellowpages.com.eg"),
-    ("EG", "health", "vezeeta.com"),
-    ("EG", "food", "elmenus.com"),
-    ("EG", "property", "aqarmap.com.eg"),
-    ("EG", "property", "propertyfinder.eg"),
-    ("SA", "health", "vezeeta.com"),
-    ("SA", "property", "bayut.sa"),
-    ("SA", "property", "propertyfinder.sa"),
-    ("AE", "*", "yellowpages-uae.com"),
-    ("AE", "*", "connect.ae"),
-    ("AE", "property", "bayut.com"),
-    ("AE", "property", "propertyfinder.ae"),
-    ("JO", "health", "vezeeta.com"),
-    ("LB", "health", "vezeeta.com"),
-    ("QA", "property", "propertyfinder.qa"),
-    ("BH", "property", "propertyfinder.bh"),
-    ("*", "beauty_fitness", "fresha.com"),
-]
-
-
 def directory_sites(country: str, industry: str | None = None, group: str | None = None) -> list[str]:
+    """Domains of the directories for a market and industry, most specific first (directory_sites.py)."""
+    return [site.domain for site in directory_rows(country, industry, group)]
+
+
+# Too general to pick a directory category: nearly every category name has one of them.
+_NOT_A_TRADE = {
+    "company",
+    "companies",
+    "center",
+    "centre",
+    "centers",
+    "service",
+    "services",
+    "shop",
+    "store",
+    "office",
+    "firm",
+    "agency",
+    "agence",
+    "agencie",
+    "societe",
+    "société",
+    "entreprise",
+    "cabinet",
+    "bureaux",
+    "private",
+    "international",
+    "general",
+    "professional",
+    "supplier",
+    "and",
+    "in",
+    "the",
+    "des",
+    "de",
+    "d",
+    "et",
+    "les",
+}
+
+
+def category_words(industry: str, keywords: list[str] | None = None) -> set[str]:
+    """Words a directory's category name must contain to belong to this industry, lower case and singular."""
+    item, rule = INDUSTRIES.get(industry), INDUSTRY_RULES.get(industry)
+    parts = [*(keywords or []), *TERMS_FR.get(industry, ())]
+    if item:
+        parts += [*item["terms_en"], item["en"]]
+    else:
+        parts.append(industry)
+    if rule:
+        parts += [s.replace("_", " ") for s in rule.slugs]
+    words = {w.lower().rstrip("s") for p in parts for w in re.findall(r"[^\W\d_]+", p)}
+    return {w for w in words if len(w) > 2 and w not in _NOT_A_TRADE and w + "s" not in _NOT_A_TRADE}
+
+
+def directory_rows(country: str, industry: str | None = None, group: str | None = None) -> list[Site]:
     from app.core.config import get_settings
 
-    rows = list(DIRECTORIES)
-    for item in (get_settings().directory_sites or "").split(";"):
-        parts = [p.strip() for p in item.split(":")]
-        if len(parts) == 3 and all(parts):
-            rows.append((parts[0].upper(), parts[1], parts[2].lower()))
     group = group or INDUSTRIES.get(industry or "", {}).get("group")
-    out = [site for c, g, site in rows if c in ("*", country.upper()) and (g == "*" or g == group or g == industry)]
-    return list(dict.fromkeys(out))
+    return sites_for(country, industry, group, get_settings().directory_sites or "")
 
 
 # Who decides in each kind of prospect business, in English and Arabic (searched for and ranked first).
@@ -1170,6 +1349,12 @@ def industry_label(industry: str, lang: str = "en") -> str:
     if not item:
         return industry
     return item["ar"] if lang == "ar" else item["en"]
+
+
+def nationwide_cities(country: str, limit: int = 4) -> list[str]:
+    """The biggest cities of a market, so a search with no city does not stop at the capital."""
+    c = COUNTRIES.get(country.upper())
+    return [en for en, _ in c["cities"][:limit]] if c else []
 
 
 def city_names(country: str, city: str | None) -> tuple[str | None, str | None]:

@@ -19,6 +19,7 @@ for key in (
     "ANTHROPIC_API_KEY",
     "OPENAI_API_KEY",
     "BRAVE_API_KEY",
+    "SERPER_API_KEY",
     "HUNTER_API_KEY",
     "X_BEARER_TOKEN",
     "TELEGRAM_BOT_TOKEN",

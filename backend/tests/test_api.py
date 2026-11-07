@@ -432,3 +432,15 @@ async def test_export_with_arabic_campaign_name(client):
         assert res.status_code == 200, res.text
         disposition = res.headers["content-disposition"]
         assert "filename*=UTF-8''" in disposition and "%D8%B9" in disposition  # "ع" percent-encoded
+
+
+async def test_api_docs_are_hidden_in_production(monkeypatch):
+    from httpx import ASGITransport, AsyncClient
+
+    from app.core.config import get_settings
+    from app.main import create_app
+
+    monkeypatch.setattr(get_settings(), "environment", "production")
+    async with AsyncClient(transport=ASGITransport(app=create_app()), base_url="http://test") as c:
+        assert (await c.get("/api/docs")).status_code == 404
+        assert (await c.get("/api/openapi.json")).status_code == 404

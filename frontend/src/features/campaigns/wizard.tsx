@@ -68,10 +68,17 @@ export function CampaignWizard() {
   const parse = useMutation({
     mutationFn: (text: string) => api<Record<string, unknown>>("/campaigns/parse-spec", { method: "POST", body: { text } }),
     onSuccess: (spec) => {
-      if (typeof spec.industry === "string") setValue("industry", spec.industry, { shouldValidate: true });
+      // An unrecognised request keeps the customer's own choice instead of a placeholder industry.
+      if (typeof spec.industry === "string" && spec.industry_matched !== false)
+        setValue("industry", spec.industry, { shouldValidate: true });
+      if (spec.industry_matched === false) toast.warning(t.wizard.parsedNoIndustry);
       if (typeof spec.country === "string" && spec.country) setValue("country", spec.country);
       if (typeof spec.city === "string" && spec.city) setValue("city", spec.city);
       if (Array.isArray(spec.keywords) && spec.keywords.length) setValue("keywords", spec.keywords.join(", "));
+      if (Array.isArray(spec.excluded_keywords) && spec.excluded_keywords.length)
+        setValue("excluded_keywords", spec.excluded_keywords.join(", "));
+      if (typeof spec.must_be === "string") setValue("must_be", spec.must_be.slice(0, 300));
+      if (Array.isArray(spec.must_not_be)) setValue("must_not_be", (spec.must_not_be as string[]).slice(0, 20));
       if (Array.isArray(spec.characteristics) && spec.characteristics.length)
         setValue("characteristics", spec.characteristics.join(", "));
       if (Array.isArray(spec.services)) setValue("services", spec.services as string[]);

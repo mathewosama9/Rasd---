@@ -7,6 +7,8 @@ from urllib.parse import urlparse
 import phonenumbers
 import tldextract
 
+from app.research.directory_sites import all_domains
+
 # Use the bundled public-suffix snapshot; never fetch at runtime.
 _extract = tldextract.TLDExtract(suffix_list_urls=())
 
@@ -51,7 +53,7 @@ SHARED_HOST_DOMAINS = {
     "haraj.com.sa",
     "olx.com.eg",
     "vezeeta.com",
-}
+} | all_domains()  # a listing on a directory is never the business's own site
 
 _ARABIC_DIACRITICS = re.compile(r"[ؐ-ًؚ-ٰٟۖ-ۭـ]")
 _LEGAL_SUFFIXES = re.compile(
@@ -67,7 +69,10 @@ def normalize_domain(url_or_domain: str | None) -> str | None:
     value = url_or_domain.strip().lower()
     if "://" not in value:
         value = "http://" + value
-    host = urlparse(value).hostname
+    try:
+        host = urlparse(value).hostname
+    except ValueError:  # text that is not a URL at all, such as a name with brackets
+        return None
     if not host:
         return None
     ext = _extract(host)

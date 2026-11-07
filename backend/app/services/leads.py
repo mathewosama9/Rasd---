@@ -123,8 +123,19 @@ async def paged_leads(
     stmt = lead_query(workspace_id, f)
     total = await db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     col = SORTS.get(sort, Business.latest_score)
-    ordering = col.desc().nulls_last() if order == "desc" else col.asc().nulls_last()
-    rows = list(await db.scalars(stmt.order_by(ordering, Business.id).offset((page - 1) * page_size).limit(page_size)))
+    ordering = [col.desc().nulls_last() if order == "desc" else col.asc().nulls_last()]
+    if sort == "ready" and f.campaign_id:  # a running campaign: researched leads first, best of them on top
+        ready = (
+            select(CampaignLead.id)
+            .where(
+                CampaignLead.business_id == Business.id,
+                CampaignLead.campaign_id == f.campaign_id,
+                or_(CampaignLead.enriched, CampaignLead.scored),
+            )
+            .exists()
+        )
+        ordering = [ready.desc(), Business.latest_score.desc().nulls_last()]
+    rows = list(await db.scalars(stmt.order_by(*ordering, Business.id).offset((page - 1) * page_size).limit(page_size)))
     return await decorate(db, workspace_id, rows), total
 
 
@@ -140,14 +151,21 @@ async def decorate(db: AsyncSession, workspace_id: uuid.UUID, rows: list[Busines
     ).all():
         sources[bid].add(key)
     campaigns: dict[uuid.UUID, list[dict]] = defaultdict(list)
-    for bid, cid, name, score in (
+    for bid, cid, name, score, enriched, scored in (
         await db.execute(
-            select(CampaignLead.business_id, Campaign.id, Campaign.name, CampaignLead.score)
+            select(
+                CampaignLead.business_id,
+                Campaign.id,
+                Campaign.name,
+                CampaignLead.score,
+                CampaignLead.enriched,
+                CampaignLead.scored,
+            )
             .join(Campaign, Campaign.id == CampaignLead.campaign_id)
             .where(CampaignLead.business_id.in_(ids), Campaign.deleted_at.is_(None))
         )
     ).all():
-        campaigns[bid].append({"id": str(cid), "name": name, "score": score})
+        campaigns[bid].append({"id": str(cid), "name": name, "score": score, "ready": bool(enriched or scored)})
     tags: dict[uuid.UUID, list[str]] = defaultdict(list)
     for bid, tag in (
         await db.execute(select(LeadTag.business_id, LeadTag.tag).where(LeadTag.business_id.in_(ids)))

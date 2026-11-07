@@ -65,6 +65,7 @@ class Settings(BaseSettings):
     ai_council_daily_limit: int = 300  # businesses per workspace per day
     ai_council_cache_days: int = 30
     brave_api_key: str | None = None
+    serper_api_key: str | None = None  # Google results; runs before Brave
     hunter_api_key: str | None = None
     apollo_api_key: str | None = None
     lusha_api_key: str | None = None
@@ -76,7 +77,7 @@ class Settings(BaseSettings):
     google_sheets_credentials_json: str | None = None
 
     # Crawler limits
-    crawler_user_agent: str = "AILeadHunterBot/0.1 (+https://example.com/bot)"
+    crawler_user_agent: str = "RasdBot/1.0 (+https://rasdclients.com)"
     crawler_timeout_seconds: float = 10.0
     crawler_max_bytes: int = 1_500_000
     crawler_max_redirects: int = 4
@@ -104,6 +105,17 @@ class Settings(BaseSettings):
     scraper_headless: bool = True
     # Extra Chromium flags, comma-separated in env, e.g. "--single-process,--no-zygote" where threads are capped.
     scraper_browser_args: Annotated[list[str], NoDecode] = []
+    # Remote Chromium (a small VPS running `playwright run-server`, or a hosted CDP browser): when set, pages open
+    # there instead of launching Chromium here, so the hosting account's thread cap no longer applies.
+    # Protocol "playwright" = chromium.connect (ws://host:port/), "cdp" = chromium.connect_over_cdp.
+    scraper_browser_endpoint: str = ""
+    scraper_browser_protocol: str = "playwright"
+    # Thread cap of the hosting account (shared hosting: ~120, shared with other sites); 0 = no cap. Chromium
+    # starts only when the account has scraper_browser_threads to spare, so a scrape never makes forks fail.
+    scraper_account_thread_cap: int = 0
+    scraper_browser_threads: int = 30
+    # How long a run waits for that room before Chromium is reported busy (the run retries it later).
+    scraper_thread_wait_seconds: int = 600
     scraper_max_places_per_campaign: int = 60
     scraper_delay_min: float = 2.0
     scraper_delay_max: float = 5.0
@@ -122,7 +134,9 @@ class Settings(BaseSettings):
     people_finder_order: str = "hunter,apollo,lusha"
     # More discovery depth: Brave web queries per campaign, and the directory / social-profile discovery sources.
     brave_max_queries: int = 16
-    directory_pages_per_campaign: int = 60
+    directory_pages_per_campaign: int = 240  # shared between the campaign's directories
+    directory_seconds_per_site: int = 300  # a site's robots.txt crawl delay decides the pages that fit
+    directory_sites_per_campaign: int = 12  # most specific first; each costs up to two Brave searches
     directory_sites: str = ""  # extra directories: "EG:education:example.com;SA:*:other.sa"
     social_discovery_max_queries: int = 12
     # Login browser (dashboard "Connect" for linked accounts): internal control URL and the noVNC URL the
@@ -135,6 +149,7 @@ class Settings(BaseSettings):
 
     # Cost estimates (USD) used for budget tracking when providers do not return cost.
     cost_brave_per_request: float = 0.005
+    cost_serper_per_request: float = 0.001
     cost_hunter_per_request: float = 0.01
     cost_apollo_per_request: float = 0.05
     cost_lusha_per_request: float = 0.15

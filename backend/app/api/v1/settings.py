@@ -37,7 +37,9 @@ async def meta() -> dict:
             for c in COUNTRIES.values()
         ],
         "industries": [
-            {"key": i["key"], "en": i["en"], "ar": i["ar"], "group": i.get("group")} for i in INDUSTRIES.values()
+            {"key": i["key"], "en": i["en"], "ar": i["ar"], "group": i.get("group")}
+            for i in INDUSTRIES.values()
+            if not i.get("hidden")
         ],
         "industry_groups": [{"key": k, **v} for k, v in INDUSTRY_GROUPS.items()],
         "provider_categories": [

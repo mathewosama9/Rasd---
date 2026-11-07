@@ -161,6 +161,18 @@ export function useCampaignLive(id: string) {
     return () => clearInterval(timer);
   }, [transport, active, id]);
 
+  // SSE carries stats and events only. The per-source state and the results come from these queries, and events
+  // sent while the stream was reconnecting are only in the history, so keep all of them fresh during a run.
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(() => {
+      qc.invalidateQueries({ queryKey: ["campaign", id] });
+      qc.invalidateQueries({ queryKey: ["campaign-events", id] });
+      qc.invalidateQueries({ queryKey: ["leads"] });
+    }, 5_000);
+    return () => clearInterval(timer);
+  }, [active, id, qc]);
+
   useEffect(() => {
     if (!active || transport !== "sse") return;
     const es = new EventSource(`/api/v1/campaigns/${id}/events`, { withCredentials: true });

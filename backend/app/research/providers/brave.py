@@ -6,7 +6,7 @@ import httpx
 
 from app.core.config import get_settings
 from app.models.enums import ProviderStatus
-from app.research import brave_keys, geo
+from app.research import brave_keys, geo, serper
 from app.research.catalog import COUNTRIES
 from app.research.enrichment.normalize import business_domain, homepage_url
 from app.research.providers.base import (
@@ -41,9 +41,28 @@ class BraveSearchProvider:
         self._transport = transport
 
     def state(self, ctx: ProviderContext) -> ProviderState:
-        if not ctx.credentials.get("api_key"):
+        if not serper.search_key(ctx.credentials.get("api_key")):
             return ProviderState(ProviderStatus.REQUIRES_API_KEY, "Set BRAVE_API_KEY or add a key in Settings.")
         return ProviderState(ProviderStatus.CONNECTED)
+
+    async def _search(self, client: httpx.AsyncClient, ctx: ProviderContext, params: dict, gl: str) -> dict:
+        """One results page: Serper when it is available, else Brave. Both answer in Brave's shape."""
+        if serper.available():
+            num = min(params["count"], serper.MAX_NUM)
+            try:
+                results = await serper.search(
+                    params["q"], gl=gl, num=num, page=params["offset"] + 1, transport=self._transport
+                )
+            except serper.SerperUnavailable as exc:
+                await ctx.record_usage("serper", "web_search", 1, 0.0, False, exc.status_code or 0)
+                log.info("serper failed, trying brave", extra={"error": str(exc)[:200]})
+            else:
+                cost = get_settings().cost_serper_per_request
+                await ctx.record_usage("serper", "web_search", 1, cost, True, 200)
+                return {"web": {"results": results}, "query": {"more_results_available": len(results) >= num}}
+        if not ctx.credentials.get("api_key"):
+            raise ProviderError("Serper is unavailable and no Brave key is connected", retryable=True)
+        return await self._request(client, ctx, params)
 
     async def _request(self, client: httpx.AsyncClient, ctx: ProviderContext, params: dict) -> dict:
         resp = await brave_keys.get_with_rotation(
@@ -91,8 +110,11 @@ class BraveSearchProvider:
         )
         found: dict[str, BusinessCandidate] = {}
         place = await geo.locate(query.country, query.city, query.region)
+        # A fair share per query, so the first search word cannot fill the campaign on its own.
+        per_query = max(5, query.limit // max(1, len(queries)) + 1)
         async with self._client(ctx, place) as client:
-            for q in queries:
+            for n, q in enumerate(queries, 1):
+                allowed = min(query.limit, per_query * n)
                 for page in range(0, MAX_OFFSET + 1):
                     params = {
                         "q": q,
@@ -103,17 +125,15 @@ class BraveSearchProvider:
                         "safesearch": "moderate",
                         "result_filter": "web",
                     }
-                    data = await self._request(client, ctx, params)
+                    data = await self._search(client, ctx, params, query.country)
                     results = (data.get("web") or {}).get("results") or []
                     for r in results:
                         cand = self._to_candidate(r, query)
                         if cand and cand.website_url:
                             key = business_domain(cand.website_url) or cand.website_url
                             found.setdefault(key, cand)
-                    if len(found) >= query.limit or not (data.get("query") or {}).get("more_results_available"):
+                    if len(found) >= allowed or not (data.get("query") or {}).get("more_results_available"):
                         break
-                if len(found) >= query.limit:
-                    break
         return list(found.values())[: query.limit]
 
     def _to_candidate(self, r: dict, query: SearchQuery) -> BusinessCandidate | None:

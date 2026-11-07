@@ -751,3 +751,111 @@ async def test_login_browser_is_bound_to_the_user_who_started_it(app, client, db
     finally:
         await other.aclose()
         await mate.aclose()
+
+
+# ----------------------------------------------------------------------------- Chromium launch retries
+
+
+class _FakeChromium:
+    def __init__(self, failures: int) -> None:
+        self.failures, self.launches = failures, 0
+
+    async def launch(self, **_kw):
+        self.launches += 1
+        if self.launches <= self.failures:
+            raise RuntimeError("Browser logs: /home/u1/apps/x pthread_create: Resource temporarily unavailable (11)")
+        return object()
+
+
+def _fake_playwright(monkeypatch, failures: int) -> _FakeChromium:
+    import sys
+    import types
+
+    from app.research.scraping import browser
+
+    chromium = _FakeChromium(failures)
+
+    class _Pw:
+        def __init__(self) -> None:
+            self.chromium = chromium
+
+        async def start(self):
+            return self
+
+        async def stop(self):
+            return None
+
+    mod = types.ModuleType("playwright.async_api")
+    mod.async_playwright = _Pw
+    monkeypatch.setitem(sys.modules, "playwright", types.ModuleType("playwright"))
+    monkeypatch.setitem(sys.modules, "playwright.async_api", mod)
+    monkeypatch.setattr(browser, "LAUNCH_RETRY_WAITS", (0, 0, 0))
+    return chromium
+
+
+async def test_chromium_launch_retries_after_thread_exhaustion(monkeypatch):
+    from app.research.scraping.browser import BrowserSession
+
+    chromium = _fake_playwright(monkeypatch, failures=2)
+    session = BrowserSession("SA")
+    with pytest.raises(AttributeError):  # the fake browser has no new_context: launch itself got through
+        await session._ensure()
+    assert chromium.launches == 3
+
+
+async def test_chromium_launch_failure_is_short_and_has_no_server_log(monkeypatch):
+    from app.research.scraping.browser import BrowserSession, BrowserUnavailable
+
+    chromium = _fake_playwright(monkeypatch, failures=99)
+    with pytest.raises(BrowserUnavailable) as err:
+        await BrowserSession("SA")._ensure()
+    assert chromium.launches == 4
+    assert err.value.reason == "busy"
+    assert "/home/" not in str(err.value) and len(str(err.value)) < 60
+
+
+async def test_chromium_abort_from_thread_exhaustion_counts_as_busy(monkeypatch):
+    from app.research.scraping import browser
+    from app.research.scraping.browser import BrowserSession, BrowserUnavailable
+
+    class _Chromium:
+        launches = 0
+
+        async def launch(self, **kw):
+            self.launches += 1
+            raise RuntimeError("Target page, context or browser has been closed ... Received signal 6")
+
+    chromium = _Chromium()
+    _fake_playwright(monkeypatch, failures=0)
+    import sys
+
+    sys.modules["playwright.async_api"].async_playwright = lambda: type(
+        "P", (), {"chromium": chromium, "start": lambda self: _done(self), "stop": lambda self: _done(None)}
+    )()
+    monkeypatch.setattr(browser, "LAUNCH_RETRY_WAITS", (0,))
+    with pytest.raises(BrowserUnavailable) as err:
+        await BrowserSession("SA")._ensure()
+    assert err.value.reason == "busy" and chromium.launches == 2
+
+
+async def _done(value):
+    return value
+
+
+async def test_remote_browser_endpoint_connects_instead_of_launching(monkeypatch):
+    from app.core.config import get_settings
+    from app.research.scraping.browser import BrowserSession
+
+    chromium = _fake_playwright(monkeypatch, failures=0)
+    calls = []
+
+    async def connect(endpoint, timeout):
+        calls.append(endpoint)
+        return object()
+
+    chromium.connect = connect
+    monkeypatch.setattr(get_settings(), "scraper_browser_endpoint", "ws://browser.example:3000/")
+    monkeypatch.setattr(get_settings(), "scraper_account_thread_cap", 1)  # would block a local launch
+    with pytest.raises(AttributeError):  # the fake browser has no new_context: the connection itself got through
+        await BrowserSession("SA")._ensure()
+    assert calls == ["ws://browser.example:3000/"] and chromium.launches == 0

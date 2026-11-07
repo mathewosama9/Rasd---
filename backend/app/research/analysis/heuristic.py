@@ -289,19 +289,29 @@ def template_pitch(context: dict, language: str) -> dict[str, str]:
     }
 
 
+def _plain_arabic(text: str) -> str:
+    """Arabic without hamza forms or the definite article, so "عيادات الأسنان" and "عيادات اسنان" compare equal."""
+    folded = text.translate(str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ة": "ه", "ى": "ي"}))
+    return " ".join(w.removeprefix("ال") for w in folded.split())
+
+
 def rule_based_spec(text: str) -> dict:
     """Keyword-based NL -> spec when no AI provider is configured."""
     from app.research.catalog import COUNTRIES
 
     low = text.lower()
-    industry = next(
-        (
-            k
-            for k, v in INDUSTRIES.items()
-            if any(t in low for t in v["terms_en"]) or any(t in text for t in v["terms_ar"]) or v["en"].lower() in low
-        ),
-        None,
-    )
+    plain = _plain_arabic(text)
+    # The longest word found wins, so "مدرسة تعليم قيادة" is a driving school and not a school.
+    hits: dict[str, int] = {}
+    for k, v in INDUSTRIES.items():
+        if v.get("hidden"):
+            continue
+        words_en = [*v["terms_en"], v["en"].lower()]
+        words_ar = [_plain_arabic(w) for w in (*v["terms_ar"], v["ar"])]
+        found = [w for w in words_en if w.lower() in low] + [w for w in words_ar if w in plain]
+        if found:
+            hits[k] = max(len(w) for w in found)
+    industry = max(hits, key=lambda k: hits[k]) if hits else None
     country = city = None
     for code, c in COUNTRIES.items():
         for en, ar in c["cities"]:

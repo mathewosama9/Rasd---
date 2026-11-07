@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Business, BusinessSource, Campaign, LeadAssessment, LeadNote, WorkspaceProfile
 from app.models.enums import ContactType, VerificationStatus
+from app.research.enrichment.decision_makers import is_personal_mailbox
 from app.services.leads import PUBLIC_PROOF_KINDS, LeadFilters, best_contact, decorate, lead_query
 from app.services.profile import offering_map, offering_name
 
@@ -30,6 +31,7 @@ COLUMNS = [
     "Decision maker",
     "Decision maker role",
     "Decision maker email",
+    "Decision maker personal email",
     "Decision maker phone",
     "Decision maker WhatsApp",
     "Decision maker LinkedIn",
@@ -59,14 +61,15 @@ def decision_maker_cells(contacts: list) -> list[str]:
         if c.type == ContactType.PERSON and c.verification_status == VerificationStatus.VERIFIED and c.person_name
     ]
     if not people:
-        return [""] * 7
+        return [""] * 8
     top = max(people, key=lambda c: c.confidence)
 
-    def own(ctype: ContactType) -> str:
+    def own(ctype: ContactType, personal: bool | None = None) -> str:
         found = [
             c
             for c in contacts
             if c.type == ctype
+            and (personal is None or is_personal_mailbox(c.normalized_value) == personal)
             and c.person_name == top.person_name
             and not c.is_suppressed
             and c.verification_status != VerificationStatus.INVALID
@@ -85,7 +88,8 @@ def decision_maker_cells(contacts: list) -> list[str]:
     return [
         top.person_name or "",
         top.person_role or "",
-        own(ContactType.EMAIL),
+        own(ContactType.EMAIL, personal=False),
+        own(ContactType.EMAIL, personal=True),
         own(ContactType.PHONE),
         own(ContactType.WHATSAPP),
         linkedin,

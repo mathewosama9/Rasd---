@@ -41,6 +41,10 @@ class BusinessAnalysis(BaseModel):
 
 
 class ResearchSpec(BaseModel):
+    must_be: str = Field(default="", description="One sentence: what a matching business is.")
+    must_not_be: list[str] = Field(
+        default_factory=list, description="Near neighbours to reject, even if they appear in the same searches."
+    )
     industry: str = Field(
         description="Best matching industry key from the provided list, or a short free-text industry."
     )

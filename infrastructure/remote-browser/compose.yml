@@ -1,0 +1,25 @@
+# Remote Chromium for the research worker. Keep the image and the playwright version equal to the worker's
+# playwright (major.minor must match). Only Caddy is published; the Playwright server stays on the Docker network.
+services:
+  playwright:
+    image: mcr.microsoft.com/playwright:v1.64.1-noble
+    user: pwuser
+    working_dir: /home/pwuser
+    init: true
+    ipc: host # Chromium needs more shared memory than Docker's default 64 MB
+    restart: always
+    command: npx -y playwright@1.64.1 run-server --port 3000 --host 0.0.0.0 --path /${BROWSER_SECRET:?} --max-clients 2
+
+  caddy:
+    image: caddy:2-alpine
+    restart: always
+    depends_on: [playwright]
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN:?}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+
+volumes:
+  caddy_data:

@@ -1,0 +1,3 @@
+{$DOMAIN} {
+	reverse_proxy playwright:3000
+}
