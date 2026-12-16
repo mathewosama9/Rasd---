@@ -4,8 +4,9 @@ import uuid
 from collections import defaultdict
 from datetime import datetime
 
-from sqlalchemy import Select, and_, exists, func, or_, select
+from sqlalchemy import ColumnElement, Select, and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.core.errors import NotFound
 from app.models import (
@@ -17,8 +18,21 @@ from app.models import (
     LeadTag,
 )
 from app.models.enums import ContactType, CrmStatus, VerificationStatus
+from app.research.delivery import DELIVERED
 from app.schemas.lead import ContactOut
+from app.services.outreach import due_condition
 from app.services.suppression import outreach_eligible, suppression_sets
+
+
+def visible_business() -> ColumnElement[bool]:
+    """A business the client may see: delivered by one of their campaigns, or never part of one (an earlier
+    import or a lead added by hand). Businesses a campaign only screened stay out of every list and count."""
+    # An alias, so this also works inside queries that already join campaign_leads.
+    cl = aliased(CampaignLead)
+    return or_(
+        select(cl.id).where(cl.business_id == Business.id, cl.delivery == DELIVERED).exists(),
+        ~select(cl.id).where(cl.business_id == Business.id).exists(),
+    )
 
 
 class LeadFilters:
@@ -43,6 +57,7 @@ class LeadFilters:
         ids: list[uuid.UUID] | None = None,
         qualified_only: bool | None = None,
         updated_after: datetime | None = None,
+        follow_up_due: bool | None = None,
     ) -> None:
         self.__dict__.update(locals())
         self.__dict__.pop("self")
@@ -55,11 +70,14 @@ SORTS = {
     "created_at": Business.created_at,
     "crm_status": Business.crm_status,
     "country": Business.country,
+    "follow_up_at": Business.follow_up_at,
 }
 
 
 def lead_query(workspace_id: uuid.UUID, f: LeadFilters) -> Select:
-    stmt = select(Business).where(Business.workspace_id == workspace_id, Business.deleted_at.is_(None))
+    stmt = select(Business).where(
+        Business.workspace_id == workspace_id, Business.deleted_at.is_(None), visible_business()
+    )
     if f.ids:
         stmt = stmt.where(Business.id.in_(f.ids))
     if f.q:
@@ -101,10 +119,13 @@ def lead_query(workspace_id: uuid.UUID, f: LeadFilters) -> Select:
         stmt = stmt.where(Business.is_demo.is_(f.is_demo))
     if f.updated_after:
         stmt = stmt.where(Business.updated_at >= f.updated_after)
+    if f.follow_up_due:
+        stmt = stmt.where(*due_condition())
     if f.campaign_id or f.qualified_only:
         cond = [CampaignLead.business_id == Business.id]
         if f.campaign_id:
             cond.append(CampaignLead.campaign_id == f.campaign_id)
+            cond.append(CampaignLead.delivery == DELIVERED)
         if f.qualified_only:
             cond.append(CampaignLead.qualified.is_(True))
         stmt = stmt.where(exists().where(and_(*cond)))
@@ -124,13 +145,14 @@ async def paged_leads(
     total = await db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     col = SORTS.get(sort, Business.latest_score)
     ordering = [col.desc().nulls_last() if order == "desc" else col.asc().nulls_last()]
-    if sort == "ready" and f.campaign_id:  # a running campaign: researched leads first, best of them on top
+    if sort == "ready" and f.campaign_id:  # researched leads first, best of them on top
         ready = (
             select(CampaignLead.id)
             .where(
                 CampaignLead.business_id == Business.id,
                 CampaignLead.campaign_id == f.campaign_id,
                 or_(CampaignLead.enriched, CampaignLead.scored),
+                CampaignLead.delivery == DELIVERED,
             )
             .exists()
         )
@@ -162,7 +184,12 @@ async def decorate(db: AsyncSession, workspace_id: uuid.UUID, rows: list[Busines
                 CampaignLead.scored,
             )
             .join(Campaign, Campaign.id == CampaignLead.campaign_id)
-            .where(CampaignLead.business_id.in_(ids), Campaign.deleted_at.is_(None))
+            .where(
+                CampaignLead.business_id.in_(ids),
+                Campaign.deleted_at.is_(None),
+                # Only campaigns that delivered it: never "screened by campaign X".
+                CampaignLead.delivery == DELIVERED,
+            )
         )
     ).all():
         campaigns[bid].append({"id": str(cid), "name": name, "score": score, "ready": bool(enriched or scored)})
@@ -198,6 +225,8 @@ async def decorate(db: AsyncSession, workspace_id: uuid.UUID, rows: list[Busines
                 "tags": sorted(tags[b.id]),
                 "outreach_eligible": outreach_eligible(b, contacts[b.id], sets),
                 "updated_at": b.updated_at,
+                "follow_up_at": b.follow_up_at,
+                "last_contacted_at": b.last_contacted_at,
                 "_contacts": contacts[b.id],
             }
         )
@@ -205,9 +234,13 @@ async def decorate(db: AsyncSession, workspace_id: uuid.UUID, rows: list[Busines
 
 
 async def get_business(db: AsyncSession, workspace_id: uuid.UUID, business_id: uuid.UUID) -> Business:
+    """A lead the client can open: delivered by one of their campaigns, or never part of one."""
     b = await db.scalar(
         select(Business).where(
-            Business.id == business_id, Business.workspace_id == workspace_id, Business.deleted_at.is_(None)
+            Business.id == business_id,
+            Business.workspace_id == workspace_id,
+            Business.deleted_at.is_(None),
+            visible_business(),
         )
     )
     if b is None:

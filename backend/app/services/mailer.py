@@ -1,9 +1,15 @@
-"""Plain SMTP sending (any provider: Gmail app password, Brevo, Resend, Amazon SES, Mailgun...)."""
+"""Plain SMTP sending (any provider: Gmail app password, Brevo, Resend, Amazon SES, Mailgun...).
+
+The platform's own emails use the server settings (`platform_config()`); a customer's outreach goes through their
+own mailbox (services/outreach_mail.py), passed in as an `SmtpConfig` and only ever dialled on a public address.
+"""
 
 import asyncio
 import logging
 import smtplib
+import socket
 import ssl
+from dataclasses import dataclass
 from email.message import EmailMessage
 from email.utils import make_msgid
 
@@ -12,30 +18,82 @@ from app.core.config import get_settings
 log = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class SmtpConfig:
+    host: str
+    port: int
+    security: str  # ssl | starttls | none
+    username: str | None
+    password: str | None
+    from_addr: str
+    # Customer-supplied hosts: dial only the public address they were checked to resolve to (no internal services).
+    pinned_ip: str | None = None
+
+
+def platform_config() -> SmtpConfig:
+    s = get_settings()
+    return SmtpConfig(
+        host=s.smtp_host or "",
+        port=s.smtp_port,
+        security=s.smtp_security,
+        username=s.smtp_username,
+        password=s.smtp_password,
+        from_addr=s.smtp_from or "",
+    )
+
+
 def configured() -> bool:
     s = get_settings()
     return bool(s.smtp_host and s.smtp_from)
 
 
-def _send_sync(msg: EmailMessage) -> None:
-    s = get_settings()
+class _PinnedMixin:
+    """Connect to a validated IP while TLS still checks the certificate against the host name."""
+
+    pinned_ip: str | None = None
+
+    def _get_socket(self, host: str, port: int, timeout: float) -> socket.socket:
+        return super()._get_socket(self.pinned_ip or host, port, timeout)  # type: ignore[misc]
+
+
+class _SMTP(_PinnedMixin, smtplib.SMTP):
+    pass
+
+
+class _SMTPSSL(_PinnedMixin, smtplib.SMTP_SSL):
+    pass
+
+
+def _send_sync(msg: EmailMessage, cfg: SmtpConfig | None = None) -> None:
+    cfg = cfg or platform_config()
     context = ssl.create_default_context()
-    if s.smtp_security == "ssl":
-        server: smtplib.SMTP = smtplib.SMTP_SSL(s.smtp_host, s.smtp_port, timeout=20, context=context)
+    server: smtplib.SMTP
+    if cfg.security == "ssl":
+        server = _SMTPSSL(timeout=20, context=context)
     else:
-        server = smtplib.SMTP(s.smtp_host, s.smtp_port, timeout=20)
+        server = _SMTP(timeout=20)
+    server.pinned_ip = cfg.pinned_ip
+    # smtplib only sets the TLS server name in the constructor; set it to the host name, not the dialled IP.
+    server._host = cfg.host  # noqa: SLF001
     with server:
-        if s.smtp_security == "starttls":
+        server.connect(cfg.host, cfg.port)  # TLS (ssl or starttls) verifies the certificate against cfg.host
+        if cfg.security == "starttls":
             server.starttls(context=context)
-        if s.smtp_username:
-            server.login(s.smtp_username, s.smtp_password or "")
+        if cfg.username:
+            server.login(cfg.username, cfg.password or "")
         server.send_message(msg)
+
+
+async def deliver(msg: EmailMessage, cfg: SmtpConfig) -> None:
+    """Send through `cfg`; raises the SMTP/network error so the caller can record why it failed."""
+    await asyncio.to_thread(_send_sync, msg, cfg)
 
 
 async def send_email(
     to: str, subject: str, text: str, html: str | None = None, headers: dict[str, str] | None = None
 ) -> bool:
-    """Send one email; True when the SMTP server accepted it. Never raises (callers run it in the background)."""
+    """Send one platform email; True when the SMTP server accepted it. Never raises (callers run it in the
+    background)."""
     s = get_settings()
     if not configured():
         if s.environment == "production":

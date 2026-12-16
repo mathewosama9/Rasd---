@@ -17,16 +17,16 @@ import {
 import { useI18n } from "@/i18n/provider";
 
 /*
- * Chart colour rules (Rasd brand):
- * - Every chart here is a single series -> one brand green; no legend, the card title names the series.
- * - Rasd 600 #0B8A63 passes 3:1 on the light surface, Rasd 400 #3CC594 on the dark surface.
- * - Signal lime fails 3:1 on light surfaces, so it is never used as a data mark there.
- * - Histogram buckets use a sequential green ramp (light -> dark = low -> high score).
+ * Chart colour rules (Rasd brand, Rasd-Brand-Kit/02_Colors):
+ * - Every chart here is a single series -> one brand colour; no legend, the card title names the series.
+ * - Plum #4A2380 is the mark on light surfaces, Lavender #B9A9D9 on dark (both well over 3:1).
+ * - Ember is the brand signal (sweep line, dot, CTA) and is never used as a data mark.
+ * - Histogram buckets use a sequential Plum ramp (light -> dark = low -> high score).
  */
-const SERIES = { light: "#0B8A63", dark: "#3CC594" };
+const SERIES = { light: "#4A2380", dark: "#B9A9D9" };
 const RAMP = {
-  light: ["#B2EBD3", "#7FDCB6", "#3CC594", "#0B8A63", "#05553D"],
-  dark: ["#16362F", "#24483F", "#0B8A63", "#3CC594", "#B2EBD3"],
+  light: ["#D6CCEB", "#B9A9D9", "#8D66C8", "#5B2E9A", "#351960"],
+  dark: ["#2F1652", "#4A2380", "#6E3FB3", "#8D66C8", "#D6CCEB"],
 };
 
 function usePalette() {
@@ -35,11 +35,11 @@ function usePalette() {
   return {
     series: SERIES[mode],
     ramp: RAMP[mode],
-    grid: mode === "dark" ? "#1A3A32" : "#E2E3DA",
-    axis: mode === "dark" ? "#A9C2B9" : "#4B5F58",
-    tooltipBg: mode === "dark" ? "#0A1F1A" : "#FFFFFF",
-    tooltipBorder: mode === "dark" ? "#1A3A32" : "#E2E3DA",
-    text: mode === "dark" ? "#EEF5F1" : "#071A17",
+    grid: mode === "dark" ? "#33195A" : "#E6DDD0",
+    axis: mode === "dark" ? "#B9A9D9" : "#5A4D6E",
+    tooltipBg: mode === "dark" ? "#1A0B2E" : "#FFFFFF",
+    tooltipBorder: mode === "dark" ? "#33195A" : "#E6DDD0",
+    text: mode === "dark" ? "#F6F1EA" : "#1A0B2E",
   };
 }
 

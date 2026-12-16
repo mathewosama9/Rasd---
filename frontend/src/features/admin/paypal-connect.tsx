@@ -6,6 +6,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { useConfirm } from "@/components/ui/confirm";
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Dialog, Field, Input, Select } from "@/components/ui/primitives";
 import { ErrorState, LoadingState, Spinner } from "@/components/ui/states";
 import { useI18n } from "@/i18n/provider";
@@ -24,6 +25,7 @@ const DEV_APPS = "https://developer.paypal.com/dashboard/applications/live";
 /** The store's PayPal account (backend services/paypal.py). Clients pay for packages through it. */
 export function PayPalConnect() {
   const { t } = useI18n();
+  const confirm = useConfirm();
   const pp = t.admin.paypal;
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["admin-paypal"], queryFn: () => api<PayPalStatus>("/admin/paypal") });
@@ -79,7 +81,7 @@ export function PayPalConnect() {
             <Link2 /> {s.connected ? pp.reconnect : pp.connect}
           </Button>
           {s.connected ? (
-            <Button variant="outline" disabled={disconnect.isPending} onClick={() => confirm(pp.disconnectConfirm) && disconnect.mutate()}>
+            <Button variant="outline" disabled={disconnect.isPending} onClick={async () => (await confirm({ description: pp.disconnectConfirm, destructive: true })) && disconnect.mutate()}>
               {disconnect.isPending ? <Spinner /> : <Unplug />} {pp.disconnect}
             </Button>
           ) : null}

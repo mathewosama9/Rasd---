@@ -55,11 +55,19 @@ async def record_outcome(
 
 
 async def credentials_for(
-    db: AsyncSession, workspace_id: uuid.UUID | None, key: str
+    db: AsyncSession, workspace_id: uuid.UUID | None, key: str, *, workspace_only: bool = False
 ) -> tuple[dict[str, str], str | None]:
     """Return (credentials, source) where source is 'workspace', 'platform', 'env' or None.
 
-    A key saved from the admin dashboard wins over the server's env file, so the admin can replace it there."""
+    A key saved from the admin dashboard wins over the server's env file, so the admin can replace it there.
+    `workspace_only`: the workspace's own row or nothing, never the platform row or env (a customer's own
+    mailbox must never fall back to the platform's)."""
+    if workspace_only:
+        if workspace_id is None:
+            return {}, None
+        cfg = await get_config(db, workspace_id, credential_key(key), fallback=False)
+        raw = decrypt_secret(cfg.encrypted_credentials) if cfg and cfg.encrypted_credentials else None
+        return (json.loads(raw), "workspace") if raw else ({}, None)
     cfg = await get_config(db, workspace_id, credential_key(key))
     if cfg and cfg.encrypted_credentials:
         raw = decrypt_secret(cfg.encrypted_credentials)

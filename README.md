@@ -4,9 +4,12 @@ Discovers businesses from authorized sources, enriches **published business cont
 opportunities with **evidence-grounded AI**, scores leads deterministically, and manages them in a CRM.
 A web dashboard (EN/AR, RTL) and a Telegram bot share **one** FastAPI backend, database and job queue.
 
-Brand: **Rasd (رصد)**, a radar that spots your next clients. Ink `#071A17`, Rasd green `#0B8A63`,
-Signal lime `#C8F169`, Paper `#F7F7F2` (tokens in `frontend/src/app/globals.css`). Fonts: Readex Pro (headings)
-and IBM Plex Sans Arabic (text), both loaded with `next/font`. Marketing copy never names data providers.
+Brand: **رصد — رادار العملاء (Rasd · Client Radar)**. Source of truth: `Rasd-Brand-Kit/` (logos, palette, pattern,
+guidelines PDF). Palette: Aubergine `#1A0B2E` (base), Sand `#F6F1EA` (light), Plum `#4A2380` (surfaces), Lavender
+`#B9A9D9` (secondary text on dark), Ember `#F04A1D` (signal only: sweep line, dot, primary CTA). Tokens live in
+`frontend/src/app/globals.css` (legacy scale names map onto the palette: `ink`→Aubergine, `rasd`→Plum, `signal`→Ember,
+`mist`→Lavender). Fonts via `next/font`: Readex Pro (Arabic), Sora (English), IBM Plex Mono (numbers). Logos are the
+kit's outlined SVGs (`frontend/src/components/brand/`), never «رصد» typed in a font. Marketing copy never names data providers.
 
 ---
 
@@ -115,15 +118,19 @@ All variables are documented in [`.env.example`](.env.example). The key ones:
 | `BRAVE_API_KEY`, `HUNTER_API_KEY`, `X_BEARER_TOKEN` | discovery/enrichment providers |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_SERVICE_TOKEN` | bot token; shared bot↔API secret |
 | `TELEGRAM_WEBHOOK_URL`, `TELEGRAM_WEBHOOK_SECRET` | production webhook mode |
-| `GOOGLE_SHEETS_CREDENTIALS_JSON`, `N8N_WEBHOOK_URL`, `CRM_WEBHOOK_URL` | optional integrations |
+| `GOOGLE_SHEETS_CREDENTIALS_JSON` | optional Google Sheets export |
 | `SCRAPING_ENABLED` | `true` turns on Google Maps discovery and social profile enrichment (headless Chromium in the worker image) |
 | `SCRAPER_MAX_PLACES_PER_CAMPAIGN`, `SCRAPER_DELAY_MIN/MAX`, `SOCIAL_ENRICHMENT_ENABLED` | scraping limits and pacing |
 | `OSM_CONTACT_EMAIL`, `OSM_CITY_RADIUS_KM`, `OSM_OVERPASS_URL` | OpenStreetMap: optional real contact for the User-Agent, search radius, comma-separated Overpass mirrors |
 | `EMAIL_MX_CHECK` | free DNS check of email domains (default on) |
 | `COOKIE_SECURE`, `FRONTEND_URL` | set `true` / your https URL in production |
 
-Provider keys can also be entered in **Settings → Integrations**. They are stored Fernet-encrypted and are
-never returned to the browser; only masked values are shown. Environment values take precedence.
+Provider keys can also be entered by a platform admin in **Admin → Providers**. They are stored Fernet-encrypted
+and are never returned to the browser; only masked values are shown. Environment values take precedence.
+
+Customer integrations (n8n, Zapier, Make, any CRM) are per-workspace signed webhooks, set up by workspace owners
+and admins in **Settings → Integrations**; there is no server-wide webhook URL. See
+[docs/integrations/n8n.md](docs/integrations/n8n.md).
 
 ## 5. Local startup
 
@@ -213,7 +220,7 @@ Tests need Redis reachable (`TEST_REDIS_URL`), otherwise every event publish wai
   phone/email in it) is read. Snapchat, TikTok and LinkedIn often serve a login wall or bot challenge; that is
   recorded as *not accessible*, never guessed.
 * **Linked accounts (optional)**: for platforms that hide data from logged-out visitors (LinkedIn, TikTok...),
-  link a *secondary* account from **Settings → Integrations → Linked accounts → Connect**. A real browser
+  link a *secondary* account from **Admin → Providers → Linked accounts → Connect**. A real browser
   (the `login-browser` container: Chromium on a TigerVNC display streamed through noVNC, bound to
   `127.0.0.1:6080`, one-time VNC password per login) opens inside the dashboard. You log in by hand (2FA works)
   and click **I'm logged in, save**. Only cookies are stored, Fernet-encrypted, and the password is never seen.
@@ -240,7 +247,7 @@ Tests need Redis reachable (`TEST_REDIS_URL`), otherwise every event publish wai
 * Phone-only deduplication (no domain) scans the workspace's domain-less businesses. Add a JSONB index if that set grows large.
 * The Telegram language switch (`/lang`) is held in memory per bot process.
 * Google Sheets export creates a new spreadsheet each time (no incremental sync yet).
-* Next priorities: live provider validation, CRM/n8n bidirectional sync, scheduled recurring campaigns,
+* Next priorities: live provider validation,
   per-provider monthly budget enforcement (usage is tracked; budgets are currently per campaign), OpenTelemetry tracing.
 
 **Compliance**: public availability does not by itself authorize collection or marketing use of personal

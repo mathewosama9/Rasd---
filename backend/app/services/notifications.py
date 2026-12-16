@@ -42,6 +42,8 @@ TEXT: dict[str, dict[str, str]] = {
         "emails": "✉️ Business emails",
         "verified": "verified",
         "credits_used": "💳 Credits used",
+        "new_clients": "🆕 New clients this cycle",
+        "cycle": "🔁 Repeating search",
         "best": "⭐ <b>Best leads</b>",
         "done_completed": "✅ <b>Search completed!</b>",
         "done_partially_completed": "☑️ <b>Search completed (partial)</b>",
@@ -59,6 +61,8 @@ TEXT: dict[str, dict[str, str]] = {
         "btn_pause": "⏸ Pause",
         "btn_cancel": "⏹ Stop",
         "btn_dashboard": "🌐 Open dashboard",
+        "btn_repeat": "🔁 Repeat weekly",
+        "btn_more": "➕ Get more",
     },
     "ar": {
         "demo": "🧪 بحث تجريبي — بيانات وهمية",
@@ -71,6 +75,8 @@ TEXT: dict[str, dict[str, str]] = {
         "emails": "✉️ إيميلات الشركات",
         "verified": "موثّق",
         "credits_used": "💳 الكريدت المستخدم",
+        "new_clients": "🆕 العملاء الجدد في هذه الدورة",
+        "cycle": "🔁 بحث متكرر",
         "best": "⭐ <b>أفضل العملاء</b>",
         "done_completed": "✅ <b>البحث خلص!</b>",
         "done_partially_completed": "☑️ <b>البحث خلص جزئياً</b>",
@@ -88,6 +94,8 @@ TEXT: dict[str, dict[str, str]] = {
         "btn_pause": "⏸ إيقاف مؤقت",
         "btn_cancel": "⏹ إيقاف",
         "btn_dashboard": "🌐 لوحة التحكم",
+        "btn_repeat": "🔁 كرّرها أسبوعيًا",
+        "btn_more": "➕ الحصول على المزيد",
     },
 }
 STATUS_LABELS = {
@@ -176,12 +184,18 @@ def status_text(c: Campaign, lang: str = "en") -> str:
 
 
 def completion_text(
-    c: Campaign, lang: str = "en", credits_used: int | None = None, top: list[tuple[str, float | None]] | None = None
+    c: Campaign,
+    lang: str = "en",
+    credits_used: int | None = None,
+    top: list[tuple[str, float | None]] | None = None,
+    new_clients: int | None = None,
 ) -> str:
     x = _tx(lang)
     s = c.stats or {}
     title = x.get(f"done_{c.status}") or x["done_other"].format(status=_status(c.status, lang))
     lines = [x["demo"]] if c.is_demo else []
+    if c.schedule_id:
+        lines.append(x["cycle"])
     lines += [
         title,
         f"<b>{escape(c.name)}</b>",
@@ -194,6 +208,8 @@ def completion_text(
         f"{x['emails']}: {s.get('emails_found', 0)} ({x['verified']}: {s.get('verified_emails', 0)})",
         f"{x['high_priority']}: {s.get('high_priority', 0)}",
     ]
+    if new_clients is not None:
+        lines.append(f"{x['new_clients']}: {new_clients}")
     if credits_used is not None:
         lines.append(f"{x['credits_used']}: {credits_used}")
     if top:
@@ -220,12 +236,29 @@ async def completion_extras(db: AsyncSession, c: Campaign) -> tuple[int | None, 
         await db.execute(
             select(Business.name, CampaignLead.score)
             .join(CampaignLead, CampaignLead.business_id == Business.id)
-            .where(CampaignLead.campaign_id == c.id, CampaignLead.score.is_not(None), Business.deleted_at.is_(None))
+            .where(
+                CampaignLead.campaign_id == c.id,
+                CampaignLead.score.is_not(None),
+                CampaignLead.delivery == "delivered",
+                Business.deleted_at.is_(None),
+            )
             .order_by(CampaignLead.score.desc())
             .limit(3)
         )
     ).all()
     return credits_used, [(name, score) for name, score in rows]
+
+
+def repeatable(c: Campaign) -> bool:
+    """Offer "repeat weekly" on a finished search that can repeat and is not itself a cycle of one."""
+    from app.services.campaigns import USER_LIST_SOURCES
+
+    return (
+        not c.is_demo
+        and c.schedule_id is None
+        and c.status in ("completed", "partially_completed")
+        and not any(s.provider_key in USER_LIST_SOURCES for s in c.sources)
+    )
 
 
 def _keyboard(c: Campaign, finished: bool, lang: str = "en") -> dict:
@@ -241,6 +274,10 @@ def _keyboard(c: Campaign, finished: bool, lang: str = "en") -> dict:
             ],
             [{"text": x["btn_csv"], "callback_data": f"c:csv:{cid}"}],
         ]
+        if c.status in ("completed", "partially_completed", "cancelled"):
+            rows.append([{"text": x["btn_more"], "callback_data": f"c:more:{cid}"}])
+        if repeatable(c):
+            rows.append([{"text": x["btn_repeat"], "callback_data": f"c:rep:{cid}"}])
     else:
         rows = [
             [{"text": x["btn_progress"], "callback_data": f"c:prog:{cid}"}],
@@ -341,38 +378,24 @@ async def notify_platform_admins(db: AsyncSession, text: str) -> int:
 
 
 async def notify_campaign_finished(db: AsyncSession, campaign: Campaign) -> None:
+    """The Telegram completion card. Integrations get campaign.finished through services/webhooks.py."""
     if campaign.telegram_chat_id:
         token = await _bot_token(db, campaign)
         if token:
             lang = await chat_locale(db, campaign)
             credits_used, top = await completion_extras(db, campaign)
+            new = None
+            if campaign.schedule_id:
+                from app.services.schedules import new_clients
+
+                new = await new_clients(db, campaign.id)
             await _send(
                 token,
                 "sendMessage",
                 {
                     "chat_id": campaign.telegram_chat_id,
-                    "text": completion_text(campaign, lang, credits_used, top),
+                    "text": completion_text(campaign, lang, credits_used, top, new),
                     "parse_mode": "HTML",
                     "reply_markup": _keyboard(campaign, True, lang),
                 },
             )
-    for key in ("n8n", "crm_webhook"):
-        creds, _ = await provider_svc.credentials_for(db, campaign.workspace_id, key)
-        url = creds.get("webhook_url")
-        if not url:
-            continue
-        try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                await client.post(
-                    url,
-                    json={
-                        "event": "campaign.finished",
-                        "campaign_id": str(campaign.id),
-                        "name": campaign.name,
-                        "status": campaign.status,
-                        "is_demo": campaign.is_demo,
-                        "stats": campaign.stats,
-                    },
-                )
-        except httpx.HTTPError as exc:
-            log.warning("webhook failed", extra={"provider": key, "error": str(exc)[:200]})

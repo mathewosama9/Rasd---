@@ -101,7 +101,7 @@ describe("onboarding", () => {
     await userEvent.selectOptions(screen.getByLabelText("City"), "Dubai");
     await userEvent.click(screen.getByRole("button", { name: "Next" }));
     expect(await screen.findByText(/look for Cafés in Dubai, UAE/)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: /Run my first search/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Run my first campaign/ }));
     await vi.waitFor(() => expect(replace).toHaveBeenCalledWith("/app/campaigns/c1"));
     const [first, second] = bodies(spy);
     expect(first).toMatchObject({ business_category: "marketing_agency", onboarding_step: 1 });
@@ -119,7 +119,7 @@ describe("onboarding", () => {
     wrap(<Welcome />);
     await userEvent.click(await screen.findByRole("button", { name: "Next" }));
     await userEvent.click(await screen.findByRole("button", { name: "Next" }));
-    await userEvent.click(await screen.findByRole("button", { name: /Run my first search/ }));
+    await userEvent.click(await screen.findByRole("button", { name: /Run my first campaign/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent(/Confirm your email first/);
     expect(replace).not.toHaveBeenCalled();
   });

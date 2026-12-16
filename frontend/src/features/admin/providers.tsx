@@ -10,6 +10,7 @@ import { toast } from "sonner";
 
 import { ProviderStatusBadge } from "@/components/badges";
 import { Button } from "@/components/ui/button";
+import { useConfirm } from "@/components/ui/confirm";
 import {
   Badge,
   Card,
@@ -32,6 +33,7 @@ import type { Provider } from "@/types/api";
 
 function ProviderCard({ p, canEdit }: { p: Provider; canEdit: boolean }) {
   const { t, label } = useI18n();
+  const confirm = useConfirm();
   const qc = useQueryClient();
   const [creds, setCreds] = useState<Record<string, string>>({});
   const save = useMutation({
@@ -84,7 +86,7 @@ function ProviderCard({ p, canEdit }: { p: Provider; canEdit: boolean }) {
         ))}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
           <div className="flex items-center gap-2 text-xs">
-            <Switch id={`${p.key}-enabled`} checked={p.enabled} disabled={!canEdit} onCheckedChange={(v) => save.mutate({ enabled: v })} />
+            <Switch id={`${p.key}-enabled`} checked={p.enabled} disabled={!canEdit} onCheckedChange={async (v) => (v || (await confirm({ description: t.confirm.providerOff.replace("{name}", p.name), destructive: true }))) && save.mutate({ enabled: v })} />
             <label htmlFor={`${p.key}-enabled`}>{t.settings.enabled}</label>
             <span className="text-muted-foreground">· {t.settings.usage}: {p.usage_month.requests} {t.settings.requests} · {formatMoney(p.usage_month.cost_usd)}</span>
           </div>
@@ -100,7 +102,7 @@ function ProviderCard({ p, canEdit }: { p: Provider; canEdit: boolean }) {
                 variant="ghost"
                 className="text-destructive"
                 disabled={remove.isPending}
-                onClick={() => confirm((p.has_env_key ? t.settings.removeKeyEnvConfirm : t.settings.removeKeyConfirm).replace("{name}", p.name)) && remove.mutate()}
+                onClick={async () => (await confirm({ description: (p.has_env_key ? t.settings.removeKeyEnvConfirm : t.settings.removeKeyConfirm).replace("{name}", p.name), destructive: true })) && remove.mutate()}
               >
                 {remove.isPending ? <Spinner /> : <Trash2 />} {t.settings.removeKey}
               </Button>
@@ -127,11 +129,13 @@ interface LinkedSession {
 /** Social accounts linked by the user's own manual login (scripts/connect_session.py). Cookies are write-only. */
 function LinkedAccounts({ canEdit }: { canEdit: boolean }) {
   const { t, label } = useI18n();
+  const confirm = useConfirm();
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["sessions"], queryFn: () => api<LinkedSession[]>("/providers/sessions") });
   const disconnect = useMutation({
     mutationFn: (platform: string) => api(`/providers/sessions/${platform}`, { method: "DELETE" }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["sessions"] }),
+    onError: (e: Error) => toast.error(e.message),
   });
   const [login, setLogin] = useState<{ platform: string; viewer_url: string } | null>(null);
   const start = useMutation({
@@ -183,7 +187,7 @@ function LinkedAccounts({ canEdit }: { canEdit: boolean }) {
                   </Button>
                 ) : null}
                 {canEdit && s.status !== "not_connected" ? (
-                  <Button size="sm" variant="outline" onClick={() => disconnect.mutate(s.platform)} disabled={disconnect.isPending}>
+                  <Button size="sm" variant="outline" onClick={async () => (await confirm({ description: t.confirm.disconnect.replace("{name}", label(s.platform)), destructive: true })) && disconnect.mutate(s.platform)} disabled={disconnect.isPending}>
                     {t.settings.disconnect}
                   </Button>
                 ) : null}

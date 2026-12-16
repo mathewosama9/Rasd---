@@ -28,6 +28,8 @@ class LeadRow(BaseModel):
     tags: list[str]
     outreach_eligible: bool
     updated_at: datetime
+    follow_up_at: datetime | None = None
+    last_contacted_at: datetime | None = None
 
 
 class ContactOut(ORM):
@@ -162,6 +164,8 @@ class LeadUpdate(BaseModel):
     address: str | None = Field(default=None, max_length=500)
     description: str | None = Field(default=None, max_length=4000)
     crm_status: CrmStatus | None = None
+    # The customer's own follow-up date; null clears it.
+    follow_up_at: datetime | None = None
 
 
 class LeadCreate(BaseModel):

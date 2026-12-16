@@ -215,9 +215,21 @@ def to_xlsx(rows: list[list], summary: dict | None = None) -> bytes:
     return out.getvalue()
 
 
-def campaign_summary(c: Campaign) -> dict:
+# Summary rows about the platform's work behind the delivered leads: platform admins only.
+INTERNAL_SUMMARY = (
+    "Sources",
+    "Businesses discovered",
+    "Duplicates removed",
+    "Analysis provider",
+    "Discovery cost (USD)",
+    "AI cost (USD)",
+    "Notes",
+)
+
+
+def campaign_summary(c: Campaign, internal: bool = False) -> dict:
     s = c.stats or {}
-    return {
+    out = {
         "Campaign": c.name,
         "Demo mode": "yes" if c.is_demo else "no",
         "Status": c.status,
@@ -241,3 +253,6 @@ def campaign_summary(c: Campaign) -> dict:
         "Completed": c.completed_at.isoformat() if c.completed_at else "",
         "Notes": c.last_error or "",
     }
+    if internal:
+        return out
+    return {k: v for k, v in out.items() if k not in INTERNAL_SUMMARY}

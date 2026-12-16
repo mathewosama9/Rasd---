@@ -127,7 +127,7 @@ describe("out-of-credits panel", () => {
     expect(await screen.findByText("Your free trial has ended")).toBeInTheDocument();
     unmount();
     wrap(<OutOfCredits stopped />);
-    expect(await screen.findByText("This search stopped: not enough points")).toBeInTheDocument();
+    expect(await screen.findByText("This campaign stopped: not enough points")).toBeInTheDocument();
   });
 
   it("stays silent with credits left, and warns on low balance only when asked", async () => {

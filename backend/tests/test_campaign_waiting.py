@@ -1,5 +1,6 @@
 """What a customer sees while a campaign runs: live counters, usable leads, time left, the early notice."""
 
+import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -32,7 +33,7 @@ def stats(total, done, leads=10):
     }
 
 
-async def test_found_counter_moves_during_discovery_not_only_after_it(client, dispatched, monkeypatch):
+async def test_found_counter_moves_during_discovery_not_only_after_it(client, dispatched, monkeypatch, db):
     seen = []
     original = CampaignPipeline.push_progress
 
@@ -46,11 +47,15 @@ async def test_found_counter_moves_during_discovery_not_only_after_it(client, di
     assert await run_latest(camp["id"]) == "completed"
     assert seen[-1][0] > 0  # a push made inside the discovery stage already carries the count
     assert 0 < seen[-1][1] <= 12  # and a short list of names, never the whole result set
-    final = (await client.get(f"/api/v1/campaigns/{camp['id']}")).json()["stats"]
-    assert final["discovered"] == seen[-1][0]  # counted once, not again when the stage closes
+    campaign = await db.get(Campaign, uuid.UUID(camp["id"]))
+    await db.refresh(campaign)
+    assert campaign.stats["discovered"] == seen[-1][0]  # counted once, not again when the stage closes
+    # Platform admins see it; the client is never shown how many were screened, nor their names.
+    client_view = (await client.get(f"/api/v1/campaigns/{camp['id']}")).json()["stats"]
+    assert "discovered" not in client_view and "recent_found" not in client_view
 
 
-async def test_researched_leads_count_as_ready_before_scoring(client, dispatched, monkeypatch):
+async def test_leads_are_delivered_before_the_final_scoring_stage(client, dispatched, monkeypatch):
     seen = {}
     original = CampaignPipeline.stage_scoring
 
@@ -61,8 +66,8 @@ async def test_researched_leads_count_as_ready_before_scoring(client, dispatched
     monkeypatch.setattr(CampaignPipeline, "stage_scoring", spy)
     camp = await create(client)
     assert await run_latest(camp["id"]) == "completed"
-    assert seen["scored"] == 0
-    assert seen["ready"] == seen["unique_leads"] > 0
+    # Each lead is scored and delivered as soon as it is researched; the client's counters cover those only.
+    assert seen["ready"] == seen["unique_leads"] == seen["scored"] > 0
 
 
 async def test_ready_sort_puts_usable_leads_first_and_flags_them(client, dispatched, db):
@@ -80,14 +85,18 @@ async def test_ready_sort_puts_usable_leads_first_and_flags_them(client, dispatc
 
 
 def test_best_leads_are_researched_first():
+    def row(name, promise=0.0, **biz):
+        return SimpleNamespace(promise=promise), SimpleNamespace(name=name, **biz)
+
     rows = [
-        SimpleNamespace(name="neither", website_url=None, contact_count=0),
-        SimpleNamespace(name="contact", website_url=None, contact_count=2),
-        SimpleNamespace(name="site", website_url="https://a.example", contact_count=0),
-        SimpleNamespace(name="both", website_url="https://b.example", contact_count=1),
+        row("neither", website_url=None, contact_count=0),
+        row("contact", website_url=None, contact_count=2),
+        row("site", website_url="https://a.example", contact_count=0),
+        row("both", website_url="https://b.example", contact_count=1),
+        row("rated", promise=6.5, website_url=None, contact_count=0),  # best listing (rating, sources) first
     ]
     ranked = sorted(rows, key=CampaignPipeline._research_rank)
-    assert [r.name for r in ranked] == ["both", "site", "contact", "neither"]
+    assert [b.name for _, b in ranked] == ["rated", "both", "site", "contact", "neither"]
 
 
 def test_eta_unknown_until_there_is_a_pace():
@@ -148,7 +157,7 @@ async def test_first_ready_notice_fires_once_and_only_when_useful(monkeypatch):
         async def commit(self):
             pass
 
-    numbers = {"ready": FIRST_READY_LEADS - 1, "unique_leads": 20}
+    numbers = {"ready": FIRST_READY_LEADS - 1, "target": 20}
 
     async def fake_stats():
         return numbers
@@ -163,10 +172,10 @@ async def test_first_ready_notice_fires_once_and_only_when_useful(monkeypatch):
     )
     await p._note_first_ready()
     assert sent == []  # too few yet
-    numbers.update(ready=FIRST_READY_LEADS, unique_leads=FIRST_READY_LEADS + 1)
+    numbers.update(ready=FIRST_READY_LEADS, target=FIRST_READY_LEADS + 1)
     await p._note_first_ready()
     assert sent == []  # nearly finished: the completion notice is about to arrive anyway
-    numbers.update(ready=FIRST_READY_LEADS, unique_leads=20)
+    numbers.update(ready=FIRST_READY_LEADS, target=20)
     await p._note_first_ready()
     await p._note_first_ready()
     assert sent == [FIRST_READY_LEADS]  # once per campaign

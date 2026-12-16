@@ -7,6 +7,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { Lockup } from "@/components/brand/logo";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/i18n/provider";
 import { API_BASE } from "@/lib/api";
@@ -90,7 +91,7 @@ function SiteHeader() {
     >
       <div className="mx-auto flex h-16 max-w-6xl items-center gap-8 px-4 md:px-6">
         <Link href="/" aria-label={t.appName}>
-          <Lockup locale={locale} markClassName="size-8" />
+          <Lockup locale={locale} descriptor className="h-7" />
         </Link>
         <nav className="hidden items-center gap-6 md:flex" aria-label={t.common.mainNav}>
           {LINKS.map(({ href, key }) => {
@@ -111,12 +112,14 @@ function SiteHeader() {
           })}
         </nav>
         <div className="ms-auto hidden items-center gap-5 md:flex">
+          <ThemeToggle className="-me-2" />
           <LangToggle />
           {cta}
         </div>
+        <ThemeToggle className="ms-auto md:hidden" />
         <button
           type="button"
-          className="ms-auto rounded-md p-2 md:hidden"
+          className="rounded-md p-2 md:hidden"
           onClick={() => setOpen(!open)}
           aria-expanded={open}
           aria-label={s.menu}
@@ -160,7 +163,7 @@ function SiteFooter() {
     <footer className="bg-ink-950 text-mist-300">
       <div className="mx-auto grid max-w-6xl gap-10 px-4 py-16 md:grid-cols-4 md:px-6">
         <div className="md:col-span-2">
-          <Lockup locale={locale} textClassName="text-paper" />
+          <Lockup locale={locale} descriptor onDark className="h-11 text-paper" />
           <p className="mt-5 max-w-md text-sm leading-relaxed">{f.tagline}</p>
           <p className="mt-3 text-xs text-mist-500">{f.madeFor}</p>
         </div>

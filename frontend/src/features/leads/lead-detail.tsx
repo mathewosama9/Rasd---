@@ -5,6 +5,7 @@ import {
   Ban,
   Check,
   CheckCircle2,
+  ChevronDown,
   CircleHelp,
   Copy,
   ExternalLink,
@@ -36,6 +37,7 @@ import { formatDate, formatMoney } from "@/lib/utils";
 import type { Contact, Draft, LeadDetail } from "@/types/api";
 
 import { linkedinProfileUrl, safeHttpUrl, whatsappUrl } from "./links";
+import { ActivityLine, OUTREACH_TYPES, OutreachPanel, useWhatsappLogger } from "./outreach";
 
 const CONTACT_ICON: Record<string, React.ComponentType<{ className?: string }>> = {
   email: Mail,
@@ -46,7 +48,34 @@ const CONTACT_ICON: Record<string, React.ComponentType<{ className?: string }>> 
   person: User,
 };
 
-function Section({ title, children, action }: { title: string; children: React.ReactNode; action?: React.ReactNode }) {
+function Section({
+  title,
+  children,
+  action,
+  folded = false,
+}: {
+  title: string;
+  children: React.ReactNode;
+  action?: React.ReactNode;
+  /** Reference material (evidence, scoring maths, sources): closed until asked for, so the page leads with what to do. */
+  folded?: boolean;
+}) {
+  if (folded) {
+    return (
+      <Card>
+        <details className="group">
+          <summary className="flex cursor-pointer select-none list-none items-center justify-between gap-2 p-5 [&::-webkit-details-marker]:hidden">
+            <CardTitle>{title}</CardTitle>
+            <ChevronDown className="size-4 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden />
+          </summary>
+          <CardContent>
+            {action ? <div className="mb-3">{action}</div> : null}
+            {children}
+          </CardContent>
+        </details>
+      </Card>
+    );
+  }
   return (
     <Card>
       <CardHeader className="flex-row items-center justify-between gap-2">
@@ -71,7 +100,7 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
-function ContactRow({ c, leadId, message }: { c: Contact; leadId: string; message?: string | null }) {
+function ContactRow({ c, leadId, message, onWhatsapp }: { c: Contact; leadId: string; message?: string | null; onWhatsapp?: (contactId: string) => void }) {
   const { t, locale, label, source } = useI18n();
   const qc = useQueryClient();
   const Icon = CONTACT_ICON[c.type] ?? Globe;
@@ -86,7 +115,8 @@ function ContactRow({ c, leadId, message }: { c: Contact; leadId: string; messag
       <Icon className="mt-0.5 size-4 text-primary" />
       <div className="min-w-0 flex-1 space-y-1">
         <div className="flex flex-wrap items-center gap-2">
-          <a href={href} target={c.type === "email" || c.type === "phone" ? undefined : "_blank"} rel="noopener noreferrer nofollow" className={`break-all text-sm font-medium hover:underline ${c.is_suppressed ? "line-through" : ""}`}>
+          <a href={href} target={c.type === "email" || c.type === "phone" ? undefined : "_blank"} rel="noopener noreferrer nofollow"
+             onClick={c.type === "whatsapp" && href ? () => onWhatsapp?.(c.id) : undefined} className={`break-all text-sm font-medium hover:underline ${c.is_suppressed ? "line-through" : ""}`}>
             {c.value}
           </a>
           <Badge tone="neutral">{label(c.type)}{c.subtype ? ` · ${label(c.subtype)}` : ""}</Badge>
@@ -211,7 +241,7 @@ function channelHref(c: Contact, message?: string | null): string | null {
 
 const CHANNEL_ICON = { email: Mail, phone: Phone, whatsapp: MessageCircle } as const;
 
-function DecisionMakerCard({ contacts, message }: { contacts: Contact[]; message?: string | null }) {
+function DecisionMakerCard({ contacts, message, onWhatsapp }: { contacts: Contact[]; message?: string | null; onWhatsapp?: (contactId: string) => void }) {
   const { t, label, source } = useI18n();
   const seen = new Set<string>();
   const people = contacts
@@ -284,7 +314,8 @@ function DecisionMakerCard({ contacts, message }: { contacts: Contact[]; message
                 const href = channelHref(c, message);
                 return (
                   <Button key={c.id} asChild size="sm" variant="outline" title={source(c.source_provider)}>
-                    <a href={href ?? "#"} target={c.type === "whatsapp" ? "_blank" : undefined} rel="noopener noreferrer">
+                    <a href={href ?? "#"} target={c.type === "whatsapp" ? "_blank" : undefined} rel="noopener noreferrer"
+                       onClick={c.type === "whatsapp" && href ? () => onWhatsapp?.(c.id) : undefined}>
                       <Icon /> <span dir="ltr">{c.value}</span>
                     </a>
                   </Button>
@@ -340,6 +371,7 @@ function DecisionMakerCard({ contacts, message }: { contacts: Contact[]; message
         ) : null}
         {!direct.length && !legacyEmail && business && businessHref ? (
           <a href={businessHref} target="_blank" rel="noopener noreferrer"
+             onClick={business.type === "whatsapp" ? () => onWhatsapp?.(business.id) : undefined}
              className="flex items-center gap-2 rounded-md bg-rasd-500/10 p-2 text-xs hover:underline">
             <MessageCircle className="size-4 shrink-0 text-primary" />
             {t.leads.reachVia.replace("{name}", top.person_name!)} · <span dir="ltr">{business.value}</span>
@@ -374,7 +406,7 @@ function DecisionMakerCard({ contacts, message }: { contacts: Contact[]; message
 }
 
 /** Phones: the next step (WhatsApp with the ready message, call, mark contacted) stays under the thumb. */
-function MobileActionBar({ lead, onContacted, pending }: { lead: LeadDetail; onContacted: () => void; pending: boolean }) {
+function MobileActionBar({ lead, onContacted, pending, onWhatsapp }: { lead: LeadDetail; onContacted: () => void; pending: boolean; onWhatsapp: (contactId: string) => void }) {
   const { t } = useI18n();
   const usable = lead.contacts.filter((c) => !c.is_suppressed && c.verification_status !== "invalid");
   const wa = usable.find((c) => c.type === "whatsapp");
@@ -386,7 +418,7 @@ function MobileActionBar({ lead, onContacted, pending }: { lead: LeadDetail; onC
     <div className="fixed inset-x-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-30 flex gap-2 border-t bg-background/95 p-3 backdrop-blur md:hidden">
       {waHref ? (
         <Button asChild className="flex-1 bg-[#25d366] text-white hover:bg-[#1ebe5b]">
-          <a href={waHref} target="_blank" rel="noopener noreferrer">
+          <a href={waHref} target="_blank" rel="noopener noreferrer" onClick={() => wa && onWhatsapp(wa.id)}>
             <MessageCircle /> {t.overview.whatsapp}
           </a>
         </Button>
@@ -416,6 +448,7 @@ export function LeadDetailView({ id }: { id: string }) {
   const [note, setNote] = useState("");
   const [tag, setTag] = useState("");
   const [confirmSuppress, setConfirmSuppress] = useState(false);
+  const logWhatsapp = useWhatsappLogger();
   const invalidate = () => qc.invalidateQueries({ queryKey: ["lead", id] });
   const patch = useMutation({
     mutationFn: (body: Record<string, unknown>) => api(`/leads/${id}`, { method: "PATCH", body }),
@@ -452,6 +485,8 @@ export function LeadDetailView({ id }: { id: string }) {
   if (error || !lead) return <ErrorState error={error} onRetry={() => refetch()} />;
   const b = lead.business;
   const a = lead.assessment;
+  // wa.me opens from the link itself; the send is logged alongside (with the draft whose text it carries).
+  const onWhatsapp = (contactId: string) => logWhatsapp(id, contactId, lead.drafts[0]?.id);
   const evidenceById = Object.fromEntries((a?.evidence_links ?? []).map((e) => [e.id, e]));
   const signals = lead.evidence.filter((e) => e.kind === "signal");
   const pages = lead.evidence.filter((e) => e.kind === "page");
@@ -468,6 +503,10 @@ export function LeadDetailView({ id }: { id: string }) {
       <PageHeader
         title={b.name}
         subtitle={[industryName(b.industry), b.city, b.country].filter(Boolean).join(" · ")}
+        back={[
+          { href: "/app/leads", label: t.nav.leads },
+          ...lead.campaigns.slice(0, 1).map((c) => ({ href: `/app/campaigns/${c.id}`, label: c.name })),
+        ]}
         actions={
           <>
             <Select aria-label={t.leads.crmStatus} className="w-48" value={b.crm_status}
@@ -507,14 +546,16 @@ export function LeadDetailView({ id }: { id: string }) {
       {/* Who to talk to and how comes first on phones; on desktop it heads the side column. */}
       <div className="grid gap-4 lg:grid-cols-3 lg:grid-rows-[auto_1fr]">
         <div className="space-y-4 lg:col-start-3 lg:row-start-1">
-          <DecisionMakerCard contacts={lead.contacts} message={lead.drafts[0]?.whatsapp_message} />
+          <DecisionMakerCard contacts={lead.contacts} message={lead.drafts[0]?.whatsapp_message} onWhatsapp={onWhatsapp} />
+
+          <OutreachPanel lead={lead} />
 
           <Section title={t.leads.contactInfo}>
             {lead.contacts.length === 0 ? (
               <p className="text-sm text-muted-foreground">{t.common.notFound}</p>
             ) : (
               <ul className="space-y-2">
-                {[...directContacts, ...otherContacts].map((c) => <ContactRow key={c.id} c={c} leadId={id} message={lead.drafts[0]?.whatsapp_message} />)}
+                {[...directContacts, ...otherContacts].map((c) => <ContactRow key={c.id} c={c} leadId={id} message={lead.drafts[0]?.whatsapp_message} onWhatsapp={onWhatsapp} />)}
               </ul>
             )}
           </Section>
@@ -590,7 +631,7 @@ export function LeadDetailView({ id }: { id: string }) {
           <PitchSection lead={lead} />
 
           {presence.length ? (
-            <Section title={t.leads.presence}>
+            <Section title={t.leads.presence} folded>
               <ul className="grid gap-2 sm:grid-cols-2">
                 {presence.map((e) => (
                   <li key={e.id} className="rounded-md border p-2.5 text-xs">
@@ -607,7 +648,7 @@ export function LeadDetailView({ id }: { id: string }) {
             </Section>
           ) : null}
 
-          <Section title={t.leads.evidence}>
+          <Section title={t.leads.evidence} folded>
             <Tabs defaultValue="signals" dir={locale === "ar" ? "rtl" : "ltr"}>
               <TabsList>
                 <TabsTrigger value="signals">{t.leads.signals} ({signals.length})</TabsTrigger>
@@ -643,7 +684,7 @@ export function LeadDetailView({ id }: { id: string }) {
         </div>
 
         <div className="space-y-4 lg:col-start-3 lg:row-start-2">
-          <Section title={t.leads.scoring}>
+          <Section title={t.leads.scoring} folded>
             {lead.score ? (
               <div className="space-y-3">
                 <div className="flex items-baseline gap-2">
@@ -665,7 +706,7 @@ export function LeadDetailView({ id }: { id: string }) {
             ) : <p className="text-sm text-muted-foreground">{t.leads.notScored}</p>}
           </Section>
 
-          <Section title={t.leads.discovery}>
+          <Section title={t.leads.discovery} folded>
             <ul className="space-y-2 text-xs">
               {lead.sources.map((s) => (
                 <li key={s.id}>
@@ -698,14 +739,16 @@ export function LeadDetailView({ id }: { id: string }) {
                 <li key={n.id} className="rounded-md bg-muted/50 p-2"><p className="whitespace-pre-wrap">{n.body}</p><p className="mt-1 text-muted-foreground">{formatDate(n.created_at, locale)}</p></li>
               ))}
               {lead.activities.map((ac) => (
-                <li key={ac.id} className="text-muted-foreground">• {label(ac.type)} — {formatDate(ac.created_at, locale)}</li>
+                <li key={ac.id} className="text-muted-foreground">
+                  • {OUTREACH_TYPES.has(ac.type) ? <ActivityLine type={ac.type} payload={ac.payload} at={ac.created_at} /> : <>{label(ac.type)} — {formatDate(ac.created_at, locale)}</>}
+                </li>
               ))}
             </ul>
           </Section>
         </div>
       </div>
 
-      <MobileActionBar lead={lead} pending={patch.isPending} onContacted={() => patch.mutate({ crm_status: "contacted" })} />
+      <MobileActionBar lead={lead} pending={patch.isPending} onContacted={() => patch.mutate({ crm_status: "contacted" })} onWhatsapp={onWhatsapp} />
       <Dialog
         open={confirmSuppress}
         onOpenChange={setConfirmSuppress}

@@ -33,8 +33,12 @@ import { useI18n } from "@/i18n/provider";
 import { api } from "@/lib/api";
 import { formatDate } from "@/lib/utils";
 import type { Role } from "@/types/api";
+import { auditLabel } from "@/features/admin/audit-labels";
+import { useUrlParam } from "@/hooks/use-url-param";
 
 import { BusinessProfileTab } from "./business-profile";
+import { IntegrationsTab } from "./integrations";
+import { MailboxTab } from "./mailbox";
 
 function WorkspaceSettings({ canEdit }: { canEdit: boolean }) {
   const { data, isLoading, error } = useQuery({ queryKey: ["settings"], queryFn: () => api<Record<string, unknown>>("/settings") });
@@ -229,7 +233,7 @@ function AuditTab() {
           {data?.map((a) => (
             <tr key={a.id} className="border-b text-xs last:border-0">
               <Td className="whitespace-nowrap">{formatDate(a.created_at, locale)}</Td>
-              <Td className="font-mono">{a.action}</Td>
+              <Td title={a.action}>{auditLabel(a.action, locale)}</Td>
               <Td>{a.entity_type ? `${a.entity_type}:${a.entity_id?.slice(0, 8)}` : "—"}</Td>
               <Td>{label(a.via)}</Td>
               <Td>{a.ip ?? "—"}</Td>
@@ -241,23 +245,25 @@ function AuditTab() {
   );
 }
 
+const SETTINGS_TABS = ["business", "workspace", "users", "mailbox", "integrations", "notifications", "telegram", "audit"] as const;
+type SettingsTab = (typeof SETTINGS_TABS)[number];
+
 export function SettingsPage() {
   const { t, locale } = useI18n();
   const { data: me } = useMe();
   const isAdmin = me?.role === "admin" || me?.role === "owner";
-  // Deep links such as /app/settings?tab=telegram (from the overview checklist) open that tab.
-  // The app renders only in the browser (after /auth/me), so reading the URL here cannot mismatch hydration.
-  const [tab, setTab] = useState(() =>
-    typeof window === "undefined" ? "business" : (new URLSearchParams(window.location.search).get("tab") ?? "business"),
-  );
+  // The tab lives in the URL (/app/settings?tab=telegram): deep links, refresh and Back keep it.
+  const [tab, setTab] = useUrlParam<SettingsTab>("tab", SETTINGS_TABS, "business");
   return (
     <div>
       <PageHeader title={t.settings.title} />
-      <Tabs value={tab} onValueChange={setTab} dir={locale === "ar" ? "rtl" : "ltr"}>
+      <Tabs value={tab} onValueChange={(v) => setTab(v as SettingsTab)} dir={locale === "ar" ? "rtl" : "ltr"}>
         <TabsList>
           <TabsTrigger value="business">{t.business.tab}</TabsTrigger>
           <TabsTrigger value="workspace">{t.settings.workspace}</TabsTrigger>
           <TabsTrigger value="users">{t.settings.users}</TabsTrigger>
+          <TabsTrigger value="mailbox">{t.outreach.mailboxTab}</TabsTrigger>
+          {isAdmin ? <TabsTrigger value="integrations">{t.integrations.tab}</TabsTrigger> : null}
           <TabsTrigger value="notifications">{t.notify.pageTitle}</TabsTrigger>
           <TabsTrigger value="telegram">{t.settings.telegram}</TabsTrigger>
           {isAdmin ? <TabsTrigger value="audit">{t.settings.audit}</TabsTrigger> : null}
@@ -265,6 +271,8 @@ export function SettingsPage() {
         <TabsContent value="business"><BusinessProfileTab canEdit={isAdmin} /></TabsContent>
         <TabsContent value="workspace"><WorkspaceSettings canEdit={isAdmin} /></TabsContent>
         <TabsContent value="users"><UsersTab canEdit={isAdmin} /></TabsContent>
+        <TabsContent value="mailbox"><MailboxTab canEdit={isAdmin} /></TabsContent>
+        {isAdmin ? <TabsContent value="integrations"><IntegrationsTab canEdit={isAdmin} /></TabsContent> : null}
         <TabsContent value="notifications"><NotificationPrefsTab onLinkTelegram={() => setTab("telegram")} /></TabsContent>
         <TabsContent value="telegram"><TelegramTab isAdmin={isAdmin} /></TabsContent>
         {isAdmin ? <TabsContent value="audit"><AuditTab /></TabsContent> : null}

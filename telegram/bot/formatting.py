@@ -112,6 +112,11 @@ CONTACT_ICONS = {"phone": "📞", "whatsapp": "💬", "email": "✉️", "social
 
 def whatsapp_number(contacts: list[dict]) -> str | None:
     """Digits for a wa.me link: a WhatsApp contact first, else an international-format phone."""
+    return whatsapp_contact(contacts)[0]
+
+
+def whatsapp_contact(contacts: list[dict]) -> tuple[str | None, str | None]:
+    """(digits for wa.me, the contact's id): a WhatsApp contact first, else an international-format phone."""
     for kind in ("whatsapp", "phone"):
         for c in contacts:
             if c["type"] != kind or c.get("is_suppressed") or c.get("verification_status") == "invalid":
@@ -121,8 +126,8 @@ def whatsapp_number(contacts: list[dict]) -> str | None:
                 continue  # local numbers cannot be turned into a wa.me link safely
             digits = re.sub(r"\D", "", value).removeprefix("00")
             if 8 <= len(digits) <= 15:
-                return digits
-    return None
+                return digits, c.get("id")
+    return None, None
 
 
 def lead_card(d: dict, lang: str, meta: dict | None = None) -> str:
@@ -196,12 +201,14 @@ def summary_card(data: dict, estimate: dict | None, lang: str, meta: dict | None
         f"{t('f_city', lang)}: {escape(data.get('city_label') or data.get('city') or t('all_cities', lang))}",
         f"{t('f_industry', lang)}: {escape(industry)}",
         f"{t('f_count', lang)}: {t('count_value', lang, n=num(data.get('count')))}",
-        f"{t('f_ai', lang)}: {t('on' if data.get('ai', True) else 'off', lang)}",
     ]
+    admin = bool(data.get("admin"))
+    if admin:  # a platform setting: customers don't choose it
+        lines.append(f"{t('f_ai', lang)}: {t('on' if data.get('ai', True) else 'off', lang)}")
     if data.get("keywords"):
         sep = "، " if lang == "ar" else ", "
         lines.append(f"{t('f_keywords', lang)}: {escape(sep.join(data['keywords'][:6]))}")
-    if not data.get("sources"):
+    if admin and not data.get("sources"):
         lines += ["", t("no_sources", lang)]
     elif estimate and estimate.get("credit_balance") is not None and data.get("sources") != ["demo"]:
         balance = estimate["credit_balance"]
@@ -212,3 +219,32 @@ def summary_card(data: dict, estimate: dict | None, lang: str, meta: dict | None
         elif balance < estimate.get("credits_max", 0):
             lines.append(t("credits_low", lang))
     return "\n".join(lines)
+
+
+OWN_LIST_SOURCES = {"import", "manual", "facebook"}
+
+
+def repeatable(c: dict) -> bool:
+    """Same rule as the backend: a finished search by place (not demo, not the customer's own list, not a cycle)."""
+    return (
+        c.get("status") in ("completed", "partially_completed")
+        and not c.get("is_demo")
+        and not c.get("schedule_id")
+        and not any(x.get("provider_key") in OWN_LIST_SOURCES for x in c.get("sources") or [])
+    )
+
+
+def schedules_list(items: list[dict], lang: str) -> str:
+    rows = [t("schedules_title", lang), t("schedules_hint", lang), ""]
+    for i, s in enumerate(items, 1):
+        freq = t("freq_monthly" if s["frequency"] == "monthly" else "freq_weekly", lang)
+        state = t("sched_active" if s["active"] else "sched_paused", lang)
+        rows.append(f"{i}. {state} <b>{escape(s['campaign_name'])}</b> · {freq}")
+        if s["active"]:
+            rows.append(f"    {t('next_cycle', lang, date=(s.get('next_run_at') or '')[:10])}")
+        elif s.get("paused_reason"):
+            rows.append(f"    {t('sched_reason_' + s['paused_reason'], lang)}")
+        last = s.get("last_cycle")
+        if last:
+            rows.append(f"    {t('last_cycle', lang, n=num(last['new_clients']), c=num(last['credits_used']))}")
+    return "\n".join(rows)

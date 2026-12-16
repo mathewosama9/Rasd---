@@ -69,11 +69,14 @@ class Settings(BaseSettings):
     hunter_api_key: str | None = None
     apollo_api_key: str | None = None
     lusha_api_key: str | None = None
+    # Truecaller caller ID for decision makers' numbers (unofficial; account installation id from
+    # `truecallerpy login` then `truecallerpy -i -r`). Lookups per workspace per day, and lines asked per business.
+    truecaller_installation_id: str | None = None
+    truecaller_daily_limit: int = 150
+    truecaller_lines_per_business: int = 3
     firecrawl_api_key: str | None = None
     x_bearer_token: str | None = None
     facebook_access_token: str | None = None
-    n8n_webhook_url: str | None = None
-    crm_webhook_url: str | None = None
     google_sheets_credentials_json: str | None = None
 
     # Crawler limits

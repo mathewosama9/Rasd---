@@ -41,14 +41,28 @@ async def campaign_finished(db: AsyncSession, campaign: Campaign) -> None:
                 link="/app/admin?tab=usage",
             )
         return
-    await notify(
-        db,
-        "campaign_completed",
-        **target,
-        params={"name": campaign.name, "found": stats.get("unique_leads", 0), "qualified": stats.get("qualified", 0)},
-        link=link,
-        skip_channels=skip,
-    )
+    if campaign.schedule_id:  # a recurring cycle: what matters is how many clients are new, and what it cost
+        from app.services.schedules import credits_used, new_clients
+
+        await notify(
+            db,
+            "schedule_cycle_done",
+            **target,
+            params={"name": campaign.name, "new": await new_clients(db, campaign.id),
+                    "credits": await credits_used(db, campaign.id)},
+            link=link,
+            skip_channels=skip,
+        )
+    else:
+        await notify(
+            db,
+            "campaign_completed",
+            **target,
+            params={"name": campaign.name, "found": stats.get("unique_leads", 0),
+                    "qualified": stats.get("qualified", 0)},
+            link=link,
+            skip_channels=skip,
+        )
     if "credits_exhausted" in (campaign.last_error or ""):
         await notify(
             db,

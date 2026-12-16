@@ -1,4 +1,4 @@
-"""Daily notification checks: trial reminders, the admin's daily summary, and inbox cleanup."""
+"""Daily notification checks: trial reminders, follow-ups due, the admin's daily summary, and inbox cleanup."""
 
 import logging
 from datetime import UTC, datetime, timedelta
@@ -6,9 +6,10 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import delete, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Campaign, CreditTransaction, Notification, TopUpRequest, User, Workspace
-from app.models.enums import CampaignStatus, CreditKind, TopUpStatus
+from app.models import Business, Campaign, CreditTransaction, Notification, TopUpRequest, User, Workspace
+from app.models.enums import CampaignStatus, CreditKind, Role, TopUpStatus
 from app.services.notify.dispatcher import notify, notify_admins
+from app.services.outreach import due_condition
 
 log = logging.getLogger(__name__)
 TRIAL_REMINDER_DAYS = 3
@@ -67,6 +68,40 @@ async def trial_reminders(db: AsyncSession) -> int:
     return sent
 
 
+async def follow_up_reminders(db: AsyncSession) -> int:
+    """One `follow_up_due` per workspace per day with the number of leads due, never one per lead."""
+    now = datetime.now(UTC)
+    day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    told_today = exists().where(
+        Notification.workspace_id == Workspace.id,
+        Notification.kind == "follow_up_due",
+        Notification.created_at >= day,
+    )
+    rows = await db.execute(
+        select(Workspace.id, func.count(Business.id))
+        .join(Business, Business.workspace_id == Workspace.id)
+        .where(
+            Workspace.deleted_at.is_(None),
+            Workspace.suspended_at.is_(None),
+            *due_condition(now),
+            ~told_today,
+        )
+        .group_by(Workspace.id)
+    )
+    sent = 0
+    for workspace_id, count in rows.all():
+        sent += await notify(
+            db,
+            "follow_up_due",
+            workspace_id=workspace_id,
+            min_role=Role.ANALYST,
+            params={"count": count},
+            link="/app/leads?follow_up=due",
+        )
+    await db.commit()
+    return sent
+
+
 async def admin_digest(db: AsyncSession) -> int:
     since = datetime.now(UTC) - timedelta(days=1)
     new_users = await db.scalar(select(func.count()).where(User.created_at >= since))
@@ -116,6 +151,7 @@ async def cleanup(db: AsyncSession) -> int:
 async def daily(db: AsyncSession) -> dict[str, int]:
     return {
         "trial": await trial_reminders(db),
+        "follow_ups": await follow_up_reminders(db),
         "digest": await admin_digest(db),
         "cleaned": await cleanup(db),
     }

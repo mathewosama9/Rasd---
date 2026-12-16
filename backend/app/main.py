@@ -21,12 +21,15 @@ from app.api.v1 import (
     exports,
     leads,
     notifications,
+    outreach,
     profile,
     providers,
     public,
     reviews,
+    schedules,
     settings,
     telegram,
+    webhooks,
 )
 from app.core.config import get_settings
 from app.core.db import get_sessionmaker
@@ -85,6 +88,11 @@ def create_app() -> FastAPI:
         leads.router,
         leads.contacts_router,
         leads.suppression_router,
+        outreach.lead_router,
+        outreach.router,
+        webhooks.router,
+        webhooks.hooks_router,
+        schedules.router,
         exports.router,
         providers.router,
         telegram.router,

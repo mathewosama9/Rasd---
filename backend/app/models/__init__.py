@@ -25,6 +25,8 @@ from app.models.identity import (
 from app.models.marketing import Testimonial
 from app.models.notify import Broadcast, Notification, NotificationDelivery
 from app.models.ops import AuditLog, JobEvent, ProviderConfiguration, ProviderUsage, SuppressionEntry
+from app.models.schedule import CampaignSchedule
+from app.models.webhook import WebhookDelivery, WebhookEndpoint
 
 __all__ = [
     "AccountSignal",
@@ -38,6 +40,7 @@ __all__ = [
     "Campaign",
     "CampaignLead",
     "CampaignRun",
+    "CampaignSchedule",
     "CampaignSource",
     "ContactRequest",
     "CreditPackage",
@@ -60,6 +63,8 @@ __all__ = [
     "Testimonial",
     "TopUpRequest",
     "User",
+    "WebhookDelivery",
+    "WebhookEndpoint",
     "Workspace",
     "WorkspaceMember",
     "WorkspaceProfile",

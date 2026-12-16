@@ -83,7 +83,7 @@ async def export_campaign(
             headers={"Content-Disposition": _disposition(_filename(slug, "csv"))},
         )
     return Response(
-        to_xlsx(rows, campaign_summary(c)),
+        to_xlsx(rows, campaign_summary(c, p.user.is_superuser)),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": _disposition(_filename(slug, "xlsx"))},
     )
@@ -92,7 +92,7 @@ async def export_campaign(
 @router.get("/campaigns/{campaign_id}/summary")
 async def campaign_report(campaign_id: uuid.UUID, p: CurrentPrincipal, db: DB) -> dict:
     c = await campaign_svc.get_campaign(db, p.workspace_id, campaign_id)
-    return campaign_summary(c)
+    return campaign_summary(c, p.user.is_superuser)
 
 
 @router.post("/google-sheets")

@@ -18,7 +18,7 @@ import { useBillingSummary, useMeta, usePlatformAdmin, useProfile, useServiceNam
 import { useI18n } from "@/i18n/provider";
 import { api, ApiError } from "@/lib/api";
 import { cn, humanize } from "@/lib/utils";
-import type { Campaign, Profile } from "@/types/api";
+import type { Campaign, Profile, ScheduleFrequency } from "@/types/api";
 
 import {
   campaignSchema,
@@ -28,6 +28,7 @@ import {
   type CampaignFormInput,
   type CampaignFormValues,
 } from "./schema";
+import { putSchedule, RepeatPicker } from "./schedule";
 
 const LAST_STEP = STEP_FIELDS.length - 1;
 const MAX_OFFERINGS = 12; // backend ProfileIn.offerings
@@ -55,6 +56,7 @@ export function CampaignWizard() {
   const [estimate, setEstimate] = useState<Estimate | null>(null);
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState(EMPTY_SERVICE);
+  const [repeat, setRepeat] = useState<"" | ScheduleFrequency>("");
 
   const form = useForm<CampaignFormInput, unknown, CampaignFormValues>({
     resolver: zodResolver(campaignSchema),
@@ -112,9 +114,19 @@ export function CampaignWizard() {
   const submit = useMutation({
     mutationFn: ({ v, start }: { v: CampaignFormValues; start: boolean }) =>
       api<Campaign>("/campaigns", { method: "POST", body: toApiPayload(v, start) }),
-    onSuccess: (c) => {
+    onSuccess: async (c) => {
       qc.invalidateQueries({ queryKey: ["campaigns"] });
       toast.success(c.status === "draft" ? t.wizard.draftSaved : t.wizard.campaignStarted);
+      if (repeat && c.status !== "draft") {
+        // The search already started; a failed repeat is reported, not a reason to stay on the wizard.
+        try {
+          await putSchedule(c.id, repeat);
+          qc.invalidateQueries({ queryKey: ["schedules"] });
+        } catch (e) {
+          const msg = e instanceof ApiError ? (t.schedules.errors[e.code] ?? e.message) : String(e);
+          toast.error(t.schedules.scheduleFailed.replace("{msg}", msg));
+        }
+      }
       router.push(`/app/campaigns/${c.id}`);
     },
     onError: (e: Error) => toast.error(e instanceof ApiError ? e.message : String(e)),
@@ -399,6 +411,7 @@ export function CampaignWizard() {
                     ) : null}
                   </div>
                 ) : null}
+                <RepeatPicker value={repeat} onChange={setRepeat} />
                 <OutOfCredits />
               </div>
             )}

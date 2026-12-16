@@ -150,7 +150,10 @@ async def test_run_stops_at_zero_credits_and_resumes_after_top_up(metered, db, d
     cid = uuid.UUID(camp["id"])
     leads = (await db.scalars(select(CampaignLead).where(CampaignLead.campaign_id == cid))).all()
     assert sum(1 for x in leads if x.credits_charged) == 2
-    assert sum(1 for x in leads if not x.enriched) == 3  # left for a later run, never delivered free
+    assert sum(1 for x in leads if x.delivery == "delivered") == 2  # never delivered free
+    # None of them passed the quality bar, so all were researched; the 2 best were delivered at the end and
+    # the rest wait in reserve, uncharged.
+    assert sum(1 for x in leads if x.delivery == "ready") == 3
 
     # Out of credits: retrying is refused until the client tops up; then only the remaining leads are charged.
     r = await client.post(f"/api/v1/campaigns/{camp['id']}/retry")
@@ -238,9 +241,10 @@ async def test_start_needs_credits_and_a_live_trial(metered, db, dispatched):
 async def test_estimate_shows_the_credit_ceiling(metered, db, owner, client):
     metered_client, ws = metered
     await fund(db, ws, 30)
-    body = campaign_body("G", rows("theta", with_phone=1), max_companies=25)
+    body = campaign_body("G", rows("theta", with_phone=1), target_count=12, max_companies=25)
     est = (await metered_client.post("/api/v1/campaigns/estimate", json=body)).json()
-    assert est["credits_max"] == 25 and est["credit_balance"] == 30
+    # One charge per lead asked for; screening more businesses costs the client nothing.
+    assert est["credits_max"] == 12 and est["credit_balance"] == 30
     # Exempt workspaces (the operator's own) are not metered.
     est = (await client.post("/api/v1/campaigns/estimate", json=body)).json()
     assert est["credits_max"] == 0 and est["credit_balance"] is None

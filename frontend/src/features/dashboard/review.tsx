@@ -53,7 +53,7 @@ export function ReviewDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   const [body, setBody] = useState("");
   const [role, setRole] = useState("");
   const [city, setCity] = useState("");
-  const [consent, setConsent] = useState(true);
+  const [consent, setConsent] = useState(false);
   const send = useMutation({
     mutationFn: () =>
       api("/reviews", { method: "POST", body: { rating, body, author_role: role || null, city: city || null, consent_publish: consent } }),

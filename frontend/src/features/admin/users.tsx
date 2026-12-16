@@ -1,12 +1,14 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Search } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertTriangle, Check, Search } from "lucide-react";
 import { useState } from "react";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
-import { Badge, Card, CardContent, Input, Select, Table, Td, Th } from "@/components/ui/primitives";
-import { EmptyState, ErrorState, LoadingState } from "@/components/ui/states";
+import { useConfirm } from "@/components/ui/confirm";
+import { Badge, Card, CardContent, Checkbox, Input, Select, Table, Td, Th } from "@/components/ui/primitives";
+import { EmptyState, ErrorState, LoadingState, Spinner } from "@/components/ui/states";
 import { useI18n } from "@/i18n/provider";
 import { api } from "@/lib/api";
 import { countryFlag, countryName } from "@/lib/countries";
@@ -58,6 +60,29 @@ export function UsersAdmin() {
       }),
   });
   const pages = q.data ? Math.max(1, Math.ceil(q.data.total / q.data.page_size)) : 1;
+  const qc = useQueryClient();
+  const confirm = useConfirm();
+  // Approving from the list: one click per clean sign-up, or several at once. Possible duplicates
+  // (strong matches) still go through the user dialog, where the evidence is shown.
+  const quickApprovable = (r: UserRow) => r.approval_status === "pending" && !r.strong_matches && !r.is_superuser;
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [approving, setApproving] = useState(false);
+  async function approveIds(ids: string[], label: string) {
+    if (!ids.length || !(await confirm({ description: label, confirmLabel: u.approve }))) return;
+    setApproving(true);
+    const results = await Promise.allSettled(ids.map((id) => api(`/admin/users/${id}/approve`, { method: "POST" })));
+    setApproving(false);
+    const ok = results.filter((x) => x.status === "fulfilled").length;
+    const failed = results.find((x): x is PromiseRejectedResult => x.status === "rejected");
+    if (ok) toast.success(ids.length === 1 ? u.approvedToast : u.approvedMany.replace("{n}", String(ok)));
+    if (failed) toast.error((failed.reason as Error).message);
+    setSelected(new Set());
+    qc.invalidateQueries({ queryKey: ["admin-users"] });
+    qc.invalidateQueries({ queryKey: ["admin-users-summary"] });
+    qc.invalidateQueries({ queryKey: ["admin-overview"] });
+  }
+  const selectable = q.data?.items.filter(quickApprovable) ?? [];
+  const allSelected = selectable.length > 0 && selectable.every((r) => selected.has(r.id));
   const s = summary.data;
   const chips: { key: Filter; text: string; n?: number; tone?: string }[] = [
     { key: "pending", text: u.pending, n: s?.pending, tone: "text-[#7a5700] dark:text-sun-400" },
@@ -88,6 +113,7 @@ export function UsersAdmin() {
                 variant={filter === c.key ? "default" : "outline"}
                 onClick={() => {
                   setFilter(c.key);
+                  setSelected(new Set());
                   setPage(1);
                 }}
               >
@@ -131,6 +157,18 @@ export function UsersAdmin() {
               />
             </div>
           </div>
+          {selected.size ? (
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-rasd-500/40 bg-rasd-500/10 p-2 text-sm">
+              <Button
+                size="sm"
+                disabled={approving}
+                onClick={() => approveIds([...selected], u.approveManyConfirm.replace("{n}", String(selected.size)))}
+              >
+                {approving ? <Spinner /> : <Check />} {u.approveSelected.replace("{n}", String(selected.size))}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>{t.common.clear}</Button>
+            </div>
+          ) : null}
           {q.isLoading ? (
             <LoadingState rows={5} />
           ) : q.error ? (
@@ -142,6 +180,15 @@ export function UsersAdmin() {
               <Table>
                 <thead>
                   <tr>
+                    {selectable.length ? (
+                      <Th className="w-8">
+                        <Checkbox
+                          checked={allSelected}
+                          aria-label={u.selectRow}
+                          onCheckedChange={(v) => setSelected(v ? new Set(selectable.map((r) => r.id)) : new Set())}
+                        />
+                      </Th>
+                    ) : null}
                     <Th>{u.colUser}</Th>
                     <Th>{u.nationality}</Th>
                     <Th>{u.colWorkspace}</Th>
@@ -160,6 +207,24 @@ export function UsersAdmin() {
                       className={cn("cursor-pointer hover:bg-muted/50", (r.approval_status === "rejected" || !r.is_active) && "opacity-60")}
                       onClick={() => setOpen(r.id)}
                     >
+                      {selectable.length ? (
+                        <Td onClick={(e) => e.stopPropagation()}>
+                          {quickApprovable(r) ? (
+                            <Checkbox
+                              checked={selected.has(r.id)}
+                              aria-label={`${u.selectRow} ${r.email}`}
+                              onCheckedChange={(v) =>
+                                setSelected((prev) => {
+                                  const next = new Set(prev);
+                                  if (v) next.add(r.id);
+                                  else next.delete(r.id);
+                                  return next;
+                                })
+                              }
+                            />
+                          ) : null}
+                        </Td>
+                      ) : null}
                       <Td>
                         <p className="font-medium">
                           {r.full_name || "—"}
@@ -195,8 +260,19 @@ export function UsersAdmin() {
                         <LastSeen at={r.last_seen_at ?? r.last_login_at} />
                       </Td>
                       <Td className="whitespace-nowrap text-xs">{formatDate(r.created_at, locale)}</Td>
-                      <Td>
-                        <Button size="sm" variant="ghost" onClick={() => setOpen(r.id)}>{u.details}</Button>
+                      <Td onClick={(e) => e.stopPropagation()}>
+                        <div className="flex gap-1">
+                          {quickApprovable(r) ? (
+                            <Button
+                              size="sm"
+                              disabled={approving}
+                              onClick={() => approveIds([r.id], t.confirm.approveSignup.replace("{name}", r.full_name || r.email))}
+                            >
+                              <Check /> {u.approve}
+                            </Button>
+                          ) : null}
+                          <Button size="sm" variant="ghost" onClick={() => setOpen(r.id)}>{u.details}</Button>
+                        </div>
                       </Td>
                     </tr>
                   ))}

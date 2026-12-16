@@ -66,6 +66,7 @@ from app.schemas.lead import (
 from app.services import campaigns as campaign_svc
 from app.services import credits as credit_svc
 from app.services import providers as provider_svc
+from app.services import webhooks as webhook_svc
 from app.services.leads import LeadFilters, delivered_contacts, get_business, paged_leads
 from app.services.profile import get_profile, offering_map, offering_name
 from app.services.suppression import (
@@ -98,6 +99,7 @@ def filters_dep(
     is_demo: bool | None = None,
     service: str | None = None,
     qualified_only: bool | None = None,
+    follow_up_due: bool | None = None,
 ) -> LeadFilters:
     return LeadFilters(
         q=q,
@@ -116,6 +118,7 @@ def filters_dep(
         is_demo=is_demo,
         service=service,
         qualified_only=qualified_only,
+        follow_up_due=follow_up_due,
     )
 
 
@@ -221,6 +224,7 @@ async def bulk_action(body: BulkAction, p: CurrentPrincipal, db: DB) -> Message:
             )
         )
     )
+    before = {b.id: b.crm_status for b in rows}
     if body.action == "set_status":
         status = CrmStatus(body.value or "")
         for b in rows:
@@ -256,6 +260,9 @@ async def bulk_action(body: BulkAction, p: CurrentPrincipal, db: DB) -> Message:
         p.require(Role.ADMIN)
         for b in rows:
             b.deleted_at = datetime.now(UTC)
+    if body.action in ("set_status", "suppress"):
+        for b in rows:
+            await webhook_svc.status_changed(db, b, before[b.id], b.crm_status, "bulk")
     await audit(db, p, f"lead.bulk.{body.action}", "business", None, {"count": len(rows), "value": body.value})
     await db.commit()
     return Message(message=f"{body.action} applied to {len(rows)} leads")
@@ -405,6 +412,7 @@ async def lead_detail(lead_id: uuid.UUID, p: CurrentPrincipal, db: DB) -> LeadDe
 @router.patch("/{lead_id}", response_model=Message, dependencies=[require_role(Role.ANALYST)])
 async def update_lead(lead_id: uuid.UUID, body: LeadUpdate, p: CurrentPrincipal, db: DB) -> Message:
     b = await get_business(db, p.workspace_id, lead_id)
+    old_status = b.crm_status
     changes = body.model_dump(exclude_unset=True)
     if "crm_status" in changes:
         new = changes.pop("crm_status")
@@ -444,6 +452,7 @@ async def update_lead(lead_id: uuid.UUID, body: LeadUpdate, p: CurrentPrincipal,
         b.normalized_name = normalize_name(b.name)
     if changes:
         db.add(OutreachActivity(business_id=b.id, user_id=p.user.id, type="edit", payload={"fields": list(changes)}))
+    await webhook_svc.status_changed(db, b, old_status, b.crm_status, "app")
     await audit(db, p, "lead.updated", "business", b.id, {"fields": list(body.model_dump(exclude_unset=True))})
     await db.commit()
     return Message(message="Lead updated")

@@ -102,8 +102,25 @@ class BackendClient:
     async def action(self, uid: int, cid: str, action: str) -> dict:
         return await self.json("POST", f"/campaigns/{cid}/{action}", uid)
 
-    async def campaign_csv(self, uid: int, cid: str) -> bytes:
-        return (await self.request("GET", f"/exports/campaigns/{cid}", uid, params={"format": "csv"})).content
+    async def more(self, uid: int, cid: str, count: int) -> dict:
+        """"Get more": `count` more clients from a finished search."""
+        return await self.json("POST", f"/campaigns/{cid}/more", uid, json={"count": count})
+
+    # Repeating searches (backend services/schedules.py) -------------------------------------------------
+
+    async def put_schedule(self, uid: int, cid: str, frequency: str = "weekly", active: bool = True) -> dict:
+        return await self.json("PUT", f"/campaigns/{cid}/schedule", uid,
+                               json={"frequency": frequency, "active": active})
+
+    async def schedules(self, uid: int) -> list[dict]:
+        return await self.json("GET", "/schedules", uid)
+
+    async def resume_schedule(self, uid: int, sid: str) -> dict:
+        return await self.json("POST", f"/schedules/{sid}/resume", uid)
+
+    async def campaign_file(self, uid: int, cid: str, fmt: str = "csv") -> bytes:
+        """One search's leads as a csv or xlsx file (the same export as the dashboard)."""
+        return (await self.request("GET", f"/exports/campaigns/{cid}", uid, params={"format": fmt})).content
 
     # Leads -----------------------------------------------------------------------------------------
 
@@ -116,11 +133,19 @@ class BackendClient:
     async def update_lead(self, uid: int, lead_id: str, **changes: Any) -> dict:
         return await self.json("PATCH", f"/leads/{lead_id}", uid, json=changes)
 
+    async def log_outreach(self, uid: int, lead_id: str, kind: str, contact_id: str | None = None,
+                           draft_id: str | None = None) -> dict:
+        """Record a WhatsApp message, reply or call (moves a new lead to contacted and sets the follow-up)."""
+        body = {"type": kind, "contact_id": contact_id, "draft_id": draft_id}
+        return await self.json("POST", f"/leads/{lead_id}/outreach/log", uid, json=body)
+
     async def add_note(self, uid: int, lead_id: str, body: str) -> dict:
         return await self.json("POST", f"/leads/{lead_id}/notes", uid, json={"body": body})
 
-    async def leads_csv(self, uid: int) -> bytes:
-        return (await self.request("GET", "/exports/leads", uid, params={"format": "csv", "qualified_only": True})).content
+    async def leads_file(self, uid: int, fmt: str = "csv") -> bytes:
+        """All qualified leads as a csv or xlsx file."""
+        params = {"format": fmt, "qualified_only": True}
+        return (await self.request("GET", "/exports/leads", uid, params=params)).content
 
     # Credits ---------------------------------------------------------------------------------------
 

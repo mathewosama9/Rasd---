@@ -106,6 +106,16 @@ class Backend:
         self.topups: list[dict] = []
         self.links: list[dict] = []
         self.specs: list[str] = []
+        self.exports: list[tuple[str, dict]] = []
+        self.no_sources = False  # the platform has no search source connected
+        self.outreach: list[dict] = []
+        self.outreach_status = 201  # what /outreach/log answers (409 do_not_contact, 500 broken)
+        self.campaign = dict(CAMPAIGN)  # what GET /campaigns/{id} answers
+        self.schedule_calls: list[tuple[str, str, dict | None]] = []
+        self.schedule_error: tuple[int, str] | None = None  # (status, code) the schedule routes answer
+        self.schedule_rows: list[dict] = []
+        self.more_calls: list[dict] = []
+        self.more_status = "queued"  # what POST /campaigns/{id}/more answers: queued (a run) or completed (instant)
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path.removeprefix("/api/v1")
@@ -137,9 +147,12 @@ class Backend:
                                              "keywords": ["dentist", "طبيب أسنان"], "excluded_keywords": [],
                                              "characteristics": [], "services": [], "industry_matched": True})
         if path == "/campaigns/estimate":
-            return httpx.Response(200, json={"credits_max": body["settings"]["max_companies"],
+            # Like the backend: one charge per lead asked for (screening more costs the client nothing).
+            return httpx.Response(200, json={"credits_max": body["settings"]["target_count"],
                                              "credit_balance": self.balance, "estimated_cost_usd": 1.2})
         if path == "/campaigns" and request.method == "POST":
+            if self.no_sources:
+                return httpx.Response(503, json={"error": {"code": "no_sources", "message": "unavailable"}})
             if self.balance <= 0:
                 return httpx.Response(402, json={"error": {"code": "insufficient_credits", "message": "no"}})
             self.created.append(body)
@@ -147,7 +160,20 @@ class Backend:
         if path == "/campaigns" and request.method == "GET":
             return httpx.Response(200, json={"items": [CAMPAIGN], "total": 1})
         if path == f"/campaigns/{CAMPAIGN['id']}":
-            return httpx.Response(200, json=CAMPAIGN)
+            return httpx.Response(200, json=self.campaign)
+        if path.endswith("/schedule") or path.startswith("/schedules"):
+            self.schedule_calls.append((request.method, path, body))
+            if self.schedule_error:
+                status, code = self.schedule_error
+                return httpx.Response(status, json={"error": {"code": code, "message": "no"}})
+            if path == "/schedules":
+                return httpx.Response(200, json=self.schedule_rows)
+            return httpx.Response(200, json={"id": "5c0e0000-0000-0000-0000-000000000001", "active": True})
+        if path.endswith("/more"):
+            self.more_calls.append(body)
+            if self.balance < body["count"]:
+                return httpx.Response(402, json={"error": {"code": "insufficient_credits", "message": "no"}})
+            return httpx.Response(200, json={**self.campaign, "status": self.more_status})
         if path.endswith("/pause"):
             self.actions.append("pause")
             return httpx.Response(200, json={**CAMPAIGN, "status": "paused"})
@@ -158,9 +184,19 @@ class Backend:
         if path == f"/leads/{LEAD_ID}" and request.method == "PATCH":
             self.patches.append(body)
             return httpx.Response(200, json={"message": "Lead updated"})
+        if path == f"/leads/{LEAD_ID}/outreach/log":
+            self.outreach.append(body)
+            if self.outreach_status == 409:
+                return httpx.Response(409, json={"error": {"code": "do_not_contact", "message": "no"}})
+            if self.outreach_status >= 500:
+                return httpx.Response(self.outreach_status, json={"error": {"code": "boom", "message": "down"}})
+            return httpx.Response(201, json={"crm_status": "contacted"})
         if path == f"/leads/{LEAD_ID}/notes":
             self.notes.append(body)
             return httpx.Response(201, json={"id": "n1", "body": body["body"]})
+        if path.startswith("/exports/"):
+            self.exports.append((path, dict(request.url.params)))
+            return httpx.Response(200, content=b"PK\x03\x04" if request.url.params["format"] == "xlsx" else b"a,b")
         if path == "/billing/summary":
             return httpx.Response(200, json={"billing_exempt": False, "balance": self.balance, "on_trial": True,
                                              "trial_days_left": 12, "trial_expired": False, "low_balance": False,
@@ -318,12 +354,12 @@ async def test_step_wizard_edits_one_message_and_creates_campaign(env):
     await feed(dp, bot, msg(LINKED, "35"))
     summary = session.last().text
     assert "Review your search" in summary and "35 businesses" in summary and "Riyadh" in summary
-    assert "Up to <b>70</b> credits" in summary and "balance: <b>80</b>" in summary
+    assert "Up to <b>35</b> credits" in summary and "balance: <b>80</b>" in summary
     await feed(dp, bot, cb(LINKED, "w:go"))
     body = backend.created[-1]
     assert body["country"] == "SA" and body["city"] == "Riyadh" and body["industry"] == "dental_clinics"
-    assert body["sources"] == [{"provider_key": "google_maps"}, {"provider_key": "osm"}]  # connected only, no demo
-    assert body["settings"]["target_count"] == 35 and body["settings"]["ai_analysis"] is True
+    # A customer sends only what they chose: the platform's research settings pick the sources and the rest.
+    assert "sources" not in body and body["settings"] == {"target_count": 35}
     assert body["name"] == "Dental Clinics · Riyadh" and body["start"] is True
     assert "Search started" in session.last().text
 
@@ -374,11 +410,44 @@ async def test_edit_from_summary_returns_to_summary(env):
     assert "Review your search" in session.last().text and "Restaurants" in session.last().text
 
 
-async def test_ai_toggle(env):
-    dp, bot, _, backend = env
+async def test_customer_wizard_has_no_source_or_ai_choice(env):
+    dp, bot, session, backend = env
     await run_wizard(dp, bot)
+    summary = session.last()
+    assert "Smart analysis" not in summary.text
+    assert not any(b.callback_data == "w:ai" for b in buttons(summary))
+    # A stale toggle button from an old message changes nothing.
     await feed(dp, bot, cb(LINKED, "w:ai"), cb(LINKED, "w:go"))
-    assert backend.created[-1]["settings"]["ai_analysis"] is False
+    body = backend.created[-1]
+    assert "sources" not in body and body["settings"] == {"target_count": 35}
+
+
+async def test_platform_admin_keeps_sources_and_ai_toggle(env):
+    dp, bot, session, backend = env
+    await run_wizard(dp, bot, user=ADMIN)
+    assert any(b.callback_data == "w:ai" for b in buttons(session.last()))
+    await feed(dp, bot, cb(ADMIN, "w:ai"), cb(ADMIN, "w:go"))
+    body = backend.created[-1]
+    assert body["sources"] == [{"provider_key": "google_maps"}, {"provider_key": "osm"}]  # connected only, no demo
+    assert body["settings"]["target_count"] == 35 and body["settings"]["ai_analysis"] is False
+
+
+async def test_cancel_keeps_the_admin_menu_for_platform_admins(env):
+    dp, bot, session, _ = env
+    await run_wizard(dp, bot, user=ADMIN)
+    await feed(dp, bot, cb(ADMIN, "w:cancel"))
+    assert any(b.callback_data == "adm:home" for b in buttons(session.last()))
+    await run_wizard(dp, bot)
+    await feed(dp, bot, cb(LINKED, "w:cancel"))
+    assert not any(b.callback_data == "adm:home" for b in buttons(session.last()))
+
+
+async def test_no_search_source_is_explained(env):
+    dp, bot, session, backend = env
+    backend.no_sources = True
+    await run_wizard(dp, bot)
+    await feed(dp, bot, cb(LINKED, "w:go"))
+    assert "temporarily unavailable" in session.alerts()[-1] and not backend.created
 
 
 async def test_invalid_custom_count_asks_again(env):
@@ -397,6 +466,29 @@ async def test_zero_balance_offers_top_up_instead_of_start(env):
     labels = [b.text for b in buttons(summary)]
     assert "no credits" in summary.text
     assert any("Top up" in x for x in labels) and not any("Start search" in x for x in labels)
+
+
+async def test_exports_in_excel_and_csv(env):
+    dp, bot, session, backend = env
+    await feed(dp, bot, cb(LINKED, "m:export"))
+    labels = [b.callback_data for b in buttons(session.last())]
+    assert "m:export:qualified:xlsx" in labels and "m:export:qualified" in labels
+    await feed(dp, bot, cb(LINKED, "m:export:qualified:xlsx"), cb(LINKED, "m:export:qualified"),
+               cb(LINKED, f"c:xlsx:{CAMPAIGN['id']}"))
+    assert backend.exports == [
+        ("/exports/leads", {"format": "xlsx", "qualified_only": "true"}),
+        ("/exports/leads", {"format": "csv", "qualified_only": "true"}),
+        (f"/exports/campaigns/{CAMPAIGN['id']}", {"format": "xlsx"}),
+    ]
+    docs = [c for c in session.calls if isinstance(c, SendDocument)]
+    assert [d.document.filename for d in docs] == ["rasd-leads.xlsx", "rasd-leads.csv", "rasd-c0ffee00.xlsx"]
+    assert docs[0].document.data.startswith(b"PK")
+
+
+def test_finished_campaign_offers_excel_and_csv():
+    from bot.keyboards.menus import campaign_kb
+    data = [b.callback_data for row in campaign_kb("abc", "completed", "en").inline_keyboard for b in row]
+    assert "c:xlsx:abc" in data and "c:csv:abc" in data
 
 
 async def test_stale_button_is_answered(env):
@@ -445,8 +537,42 @@ async def test_best_leads_and_lead_card_with_whatsapp(env):
     card = session.last()
     assert "+966 11 555 0101" in card.text and "hello@brightsmile.example" in card.text
     assert "No online booking" in card.text and "google_maps" not in card.text
-    urls = [b.url for b in buttons(card) if b.url]
-    assert "https://wa.me/966115550101" in urls
+    # WhatsApp is a callback now: the bot records the send first, then hands over the wa.me link.
+    assert f"l:wa:{LEAD_ID}" in [b.callback_data for b in buttons(card)]
+    assert not any((b.url or "").startswith("https://wa.me/") for b in buttons(card))
+
+
+async def test_whatsapp_button_records_the_send_then_gives_the_link(env):
+    dp, bot, session, backend = env
+    await feed(dp, bot, cb(LINKED, f"l:wa:{LEAD_ID}"))
+    assert backend.outreach == [{"type": "sent_whatsapp", "contact_id": None, "draft_id": None}]
+    urls = [b.url for b in buttons(session.last()) if b.url]
+    assert urls == ["https://wa.me/966115550101"] and "Recorded as contacted" in session.last().text
+
+
+async def test_whatsapp_link_still_given_when_recording_fails(env):
+    dp, bot, session, backend = env
+    backend.outreach_status = 500
+    await feed(dp, bot, cb(LINKED, f"l:wa:{LEAD_ID}"))
+    assert len(backend.outreach) == 1
+    assert [b.url for b in buttons(session.last()) if b.url] == ["https://wa.me/966115550101"]
+
+
+async def test_whatsapp_for_a_lead_outside_the_users_workspace_gives_nothing(env):
+    """The backend answers 404 for a lead of another workspace: no log, no wa.me link."""
+    dp, bot, session, backend = env
+    other = "00000000-0000-0000-0000-00000000beef"
+    await feed(dp, bot, cb(LINKED, f"l:wa:{other}"))
+    assert backend.outreach == []
+    assert not any(isinstance(c, SendMessage) and "wa.me" in str(c.reply_markup) for c in session.calls)
+
+
+async def test_whatsapp_refused_for_do_not_contact(env):
+    dp, bot, session, backend = env
+    backend.outreach_status = 409
+    await feed(dp, bot, cb(LINKED, f"l:wa:{LEAD_ID}"))
+    assert "do-not-contact" in session.alerts()[-1]
+    assert not any(isinstance(c, SendMessage) and "Recorded" in (c.text or "") for c in session.calls)
 
 
 async def test_change_crm_status(env):
@@ -526,3 +652,91 @@ async def test_admin_rejects_with_preset_or_typed_reason(env):
     backend.signup_status = "pending"
     await feed(dp, bot, cb(ADMIN, f"adm:nr:{SIGNUP_ID}:dup"))
     assert backend.reviews[-1] == ("reject", "Duplicate account / حساب مكرر")
+
+
+
+# Repeating searches -----------------------------------------------------------------------------------
+
+SCHEDULE = {"id": "5c0e0000-0000-0000-0000-000000000001", "campaign_id": CAMPAIGN["id"],
+            "campaign_name": "Dental Clinics · Riyadh", "frequency": "weekly", "active": True,
+            "next_run_at": "2026-11-14T09:00:00Z", "paused_reason": None, "paused_at": None, "last_run_at": None,
+            "last_cycle": {"id": "x", "name": "x", "status": "completed", "new_clients": 4, "credits_used": 4,
+                           "created_at": "2026-11-07T09:00:00Z"},
+            "created_at": "2026-11-01T09:00:00Z"}
+
+
+async def test_finished_search_offers_weekly_repeat_but_demo_and_cycles_do_not(env):
+    dp, bot, session, backend = env
+    backend.campaign = {**CAMPAIGN, "status": "completed", "sources": [{"provider_key": "osm"}]}
+    await feed(dp, bot, cb(LINKED, f"c:view:{CAMPAIGN['id']}"))
+    assert any(b.callback_data == f"c:rep:{CAMPAIGN['id']}" for b in buttons(session.last()))
+    for other in ({"is_demo": True}, {"schedule_id": "5c0e"}, {"sources": [{"provider_key": "import"}]},
+                  {"status": "queued"}):
+        backend.campaign = {**CAMPAIGN, "status": "completed", "sources": [], **other}
+        await feed(dp, bot, cb(LINKED, f"c:view:{CAMPAIGN['id']}"))
+        assert not any((b.callback_data or "").startswith("c:rep:") for b in buttons(session.last())), other
+
+
+async def test_repeat_weekly_sets_the_schedule_and_says_only_new_clients_are_charged(env):
+    dp, bot, session, backend = env
+    await feed(dp, bot, cb(ARABIC, f"c:rep:{CAMPAIGN['id']}"))
+    assert backend.schedule_calls == [("PUT", f"/campaigns/{CAMPAIGN['id']}/schedule",
+                                       {"frequency": "weekly", "active": True})]
+    assert "العملاء الجدد فقط" in session.last().text
+
+
+async def test_repeat_refused_explains_why(env):
+    dp, bot, session, backend = env
+    backend.schedule_error = (402, "insufficient_credits")
+    await feed(dp, bot, cb(LINKED, f"c:rep:{CAMPAIGN['id']}"))
+    assert session.alerts()[-1] == "Not enough credits. Top up first."
+
+
+async def test_schedules_list_with_stop_and_resume(env):
+    dp, bot, session, backend = env
+    paused = {**SCHEDULE, "id": "5c0e0000-0000-0000-0000-000000000002", "active": False, "paused_reason": "credits"}
+    backend.schedule_rows = [SCHEDULE, paused]
+    await feed(dp, bot, cb(ARABIC, "m:mine"))
+    assert any(b.callback_data == "s:list" for b in buttons(session.last()))
+    await feed(dp, bot, cb(ARABIC, "s:list"))
+    text = session.last().text
+    assert "عمليات البحث المتكررة" in text and "نفد الرصيد" in text and "4 من العملاء الجدد" in text
+    datas = [b.callback_data for b in buttons(session.last())]
+    assert f"s:stop:w:{CAMPAIGN['id']}" in datas and f"s:res:{paused['id']}" in datas
+    await feed(dp, bot, cb(ARABIC, f"s:stop:w:{CAMPAIGN['id']}"))
+    await feed(dp, bot, cb(ARABIC, f"s:res:{paused['id']}"))
+    changes = [(m, p, b) for m, p, b in backend.schedule_calls if m != "GET"]
+    assert changes == [("PUT", f"/campaigns/{CAMPAIGN['id']}/schedule", {"frequency": "weekly", "active": False}),
+                       ("POST", f"/schedules/{paused['id']}/resume", None)]
+
+
+async def test_resume_without_credits_is_refused_with_a_reason(env):
+    dp, bot, session, backend = env
+    backend.schedule_error = (402, "trial_expired")
+    await feed(dp, bot, cb(ARABIC, "s:res:5c0e0000-0000-0000-0000-000000000002"))
+    assert session.alerts()[-1] == "انتهت تجربتك المجانية. اشحن أولًا."
+
+
+async def test_finished_card_offers_get_more_and_sends_the_chosen_count(env):
+    dp, bot, session, backend = env
+    backend.campaign = {**CAMPAIGN, "status": "completed"}
+    await feed(dp, bot, cb(ARABIC, f"c:view:{CAMPAIGN['id']}"))
+    assert any(b.callback_data == f"c:more:{CAMPAIGN['id']}" for b in buttons(session.last()))
+    await feed(dp, bot, cb(ARABIC, f"c:more:{CAMPAIGN['id']}"))
+    assert "كم عدد العملاء الإضافيين" in session.last().text
+    assert [b.callback_data for b in buttons(session.last())][:3] == [f"c:m{n}:{CAMPAIGN['id']}" for n in (10, 20, 50)]
+    await feed(dp, bot, cb(ARABIC, f"c:m20:{CAMPAIGN['id']}"))
+    assert backend.more_calls == [{"count": 20}]
+    assert "جارٍ تنفيذ طلبك للحصول على 20 عميل إضافي" in session.last().text
+    # A running search has no "get more".
+    backend.campaign = {**CAMPAIGN, "status": "enriching"}
+    await feed(dp, bot, cb(ARABIC, f"c:view:{CAMPAIGN['id']}"))
+    assert not any((b.callback_data or "").startswith("c:more:") for b in buttons(session.last()))
+
+
+async def test_get_more_without_enough_credits_offers_the_top_up(env):
+    dp, bot, session, backend = env
+    backend.balance = 5
+    await feed(dp, bot, cb(LINKED, f"c:m10:{CAMPAIGN['id']}"))
+    assert "not sufficient" in session.last().text
+    assert any(b.callback_data == "b:pkgs" for b in buttons(session.last()))

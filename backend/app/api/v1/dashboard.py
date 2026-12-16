@@ -27,6 +27,8 @@ from app.models.enums import (
     TelegramLinkStatus,
     VerificationStatus,
 )
+from app.research import delivery as dlv
+from app.services.leads import visible_business
 
 # Lead statuses that mean "someone already reached out".
 REACHED = [CrmStatus.CONTACTED, CrmStatus.REPLIED, CrmStatus.MEETING_SCHEDULED, CrmStatus.WON, CrmStatus.LOST]
@@ -44,7 +46,7 @@ async def stats(
     ws = p.workspace_id
     now = datetime.now(UTC)
     start_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    biz = [Business.workspace_id == ws, Business.deleted_at.is_(None)]
+    biz = [Business.workspace_id == ws, Business.deleted_at.is_(None), visible_business()]
     camp = [Campaign.workspace_id == ws, Campaign.deleted_at.is_(None)]
     if is_demo is not None:
         biz.append(Business.is_demo.is_(is_demo))
@@ -64,7 +66,7 @@ async def stats(
         await db.scalar(
             select(func.count(func.distinct(CampaignLead.business_id)))
             .join(Business, Business.id == CampaignLead.business_id)
-            .where(*biz, CampaignLead.qualified.is_(True))
+            .where(*biz, CampaignLead.qualified.is_(True), CampaignLead.delivery == dlv.DELIVERED)
         )
         or 0
     )
@@ -182,7 +184,14 @@ async def stats(
         for b in await db.scalars(select(Business).where(*biz).order_by(Business.created_at.desc()).limit(8))
     ]
     active_campaigns = [
-        {"id": str(c.id), "name": c.name, "status": c.status, "stage": c.stage, "stats": c.stats, "is_demo": c.is_demo}
+        {
+            "id": str(c.id),
+            "name": c.name,
+            "status": c.status,
+            "stage": c.stage,
+            "stats": c.stats if p.user.is_superuser else dlv.client_stats(c.stats),
+            "is_demo": c.is_demo,
+        }
         for c in await db.scalars(
             select(Campaign)
             .where(*camp, Campaign.status.in_([s.value for s in ACTIVE_STATUSES] + [CampaignStatus.PAUSED.value]))
@@ -234,7 +243,7 @@ async def stats(
                 ),
             )
             .join(Business, Business.id == CampaignLead.business_id)
-            .where(*biz, CampaignLead.qualified.is_(True))
+            .where(*biz, CampaignLead.qualified.is_(True), CampaignLead.delivery == dlv.DELIVERED)
         )
     ).one()
 

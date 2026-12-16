@@ -6,6 +6,7 @@ import {
   ArrowUpRight,
   BadgeCheck,
   BarChart3,
+  CalendarClock,
   Check,
   ChevronDown,
   Coins,
@@ -20,7 +21,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
-import { DemoBadge, PriorityBadge, ScorePill, StatusBadge } from "@/components/badges";
+import { DemoBadge, ScorePill, StatusBadge } from "@/components/badges";
 import { HBarChart, ScoreHistogram, TrendChart } from "@/components/charts";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, Progress } from "@/components/ui/primitives";
@@ -28,9 +29,10 @@ import { ErrorState, LoadingState } from "@/components/ui/states";
 import { OutOfCredits } from "@/features/billing/out-of-credits";
 import { RadarBackdrop } from "@/features/site/motion";
 import { whatsappUrl } from "@/features/leads/links";
+import { FollowUpBadge, useFollowUps, useWhatsappLogger } from "@/features/leads/outreach";
 import { useDashboard, useMe, useMeta, useProfile } from "@/hooks/queries";
 import { useI18n } from "@/i18n/provider";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { cn, formatMoney, formatNumber, relativeTime } from "@/lib/utils";
 import type { DashboardStats } from "@/types/api";
 
@@ -38,8 +40,8 @@ import { ReviewPrompt } from "./review";
 
 const PIPELINE = ["new", "qualified", "contacted", "replied", "meeting_scheduled", "won"] as const;
 
-const CHECKLIST_LINKS: Record<keyof DashboardStats["checklist"], string> = {
-  email_verified: "/app/settings",
+const CHECKLIST_LINKS: Record<keyof DashboardStats["checklist"], string | null> = {
+  email_verified: null,
   profile: "/app/settings?tab=business",
   telegram: "/app/settings?tab=telegram",
   campaign: "/app/campaigns/new",
@@ -97,6 +99,18 @@ function Checklist({ items }: { items: DashboardStats["checklist"] }) {
   const { t } = useI18n();
   const keys = Object.keys(CHECKLIST_LINKS) as (keyof DashboardStats["checklist"])[];
   const done = keys.filter((k) => items[k]).length;
+  const [resending, setResending] = useState(false);
+  async function resend() {
+    setResending(true);
+    try {
+      await api("/auth/email/resend", { method: "POST" });
+      toast.success(t.account.resent);
+    } catch (e) {
+      toast.error(e instanceof ApiError && e.status === 429 ? t.account.tooMany : (e as Error).message);
+    } finally {
+      setResending(false);
+    }
+  }
   if (done === keys.length) return null;
   return (
     <Card>
@@ -109,15 +123,13 @@ function Checklist({ items }: { items: DashboardStats["checklist"] }) {
       <CardContent className="space-y-3">
         <Progress value={(done / keys.length) * 100} label={t.overview.checklistTitle} />
         <ol className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
-          {keys.map((k, i) => (
-            <li key={k}>
-              <Link
-                href={CHECKLIST_LINKS[k]}
-                className={cn(
-                  "flex h-full items-center gap-2.5 rounded-xl border p-3 text-sm transition-colors",
-                  items[k] ? "border-transparent bg-muted/60 text-muted-foreground line-through" : "hover:border-rasd-500/50 hover:bg-rasd-50/50 dark:hover:bg-rasd-500/5",
-                )}
-              >
+          {keys.map((k, i) => {
+            const cls = cn(
+              "flex h-full w-full items-center gap-2.5 rounded-xl border p-3 text-start text-sm transition-colors",
+              items[k] ? "border-transparent bg-muted/60 text-muted-foreground line-through" : "hover:border-rasd-500/50 hover:bg-rasd-50/50 dark:hover:bg-rasd-500/5",
+            );
+            const body = (
+              <>
                 <span
                   className={cn(
                     "flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold",
@@ -127,9 +139,24 @@ function Checklist({ items }: { items: DashboardStats["checklist"] }) {
                   {items[k] ? <Check className="size-3.5" /> : i + 1}
                 </span>
                 {t.overview.checklist[k]}
-              </Link>
-            </li>
-          ))}
+              </>
+            );
+            // Confirming the email happens in the inbox: the step resends the link instead of opening a page.
+            const href = CHECKLIST_LINKS[k];
+            return (
+              <li key={k}>
+                {href ? (
+                  <Link href={href} className={cls}>
+                    {body}
+                  </Link>
+                ) : (
+                  <button type="button" className={cls} disabled={items[k] || resending} onClick={resend}>
+                    {body}
+                  </button>
+                )}
+              </li>
+            );
+          })}
         </ol>
       </CardContent>
     </Card>
@@ -139,6 +166,7 @@ function Checklist({ items }: { items: DashboardStats["checklist"] }) {
 function NextActions({ items }: { items: DashboardStats["next_actions"] }) {
   const { t } = useI18n();
   const qc = useQueryClient();
+  const logWhatsapp = useWhatsappLogger();
   const mark = useMutation({
     mutationFn: (id: string) => api(`/leads/${id}`, { method: "PATCH", body: { crm_status: "contacted" } }),
     onSuccess: () => {
@@ -175,7 +203,7 @@ function NextActions({ items }: { items: DashboardStats["next_actions"] }) {
                   <div className="flex items-center gap-1.5">
                     {wa ? (
                       <Button asChild size="sm" className="bg-[#25d366] text-white hover:bg-[#1ebe5b]">
-                        <a href={wa} target="_blank" rel="noopener noreferrer">
+                        <a href={wa} target="_blank" rel="noopener noreferrer" onClick={() => logWhatsapp(l.id)}>
                           <MessageCircle /> {t.overview.whatsapp}
                         </a>
                       </Button>
@@ -318,25 +346,33 @@ function ActiveSearches({ items }: { items: DashboardStats["active_campaigns"] }
   );
 }
 
-function RecentLeads({ items }: { items: DashboardStats["recent_leads"] }) {
+/** Leads whose follow-up date has come: the conversations waiting on the customer. */
+function FollowUps() {
   const { t } = useI18n();
+  const q = useFollowUps();
+  const items = q.data?.items ?? [];
   return (
     <Card>
-      <CardHeader>
-        <CardTitle>{t.overview.recentLeads}</CardTitle>
+      <CardHeader className="flex-row items-center justify-between gap-2">
+        <CardTitle className="flex items-center gap-2">
+          <CalendarClock className="size-4 text-sun-500" /> {t.outreach.followUpsDue}
+          {q.data?.total ? <span className="rounded-full bg-sun-500/15 px-2 text-xs text-sun-500">{q.data.total}</span> : null}
+        </CardTitle>
+        {q.data?.total ? (
+          <Button asChild variant="ghost" size="sm"><Link href="/app/leads?follow_up=due">{t.outreach.viewAll}</Link></Button>
+        ) : null}
       </CardHeader>
       <CardContent className="space-y-1">
         {items.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{t.common.empty}</p>
+          <p className="text-sm text-muted-foreground">{q.isLoading ? "…" : t.outreach.followUpsEmpty}</p>
         ) : (
           items.map((l) => (
             <Link key={l.id} href={`/app/leads/${l.id}`} className="flex items-center gap-3 rounded-lg p-2 hover:bg-muted">
-              <ScorePill score={l.score} />
+              <ScorePill score={l.latest_score} />
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-medium">{l.name}</p>
-                <p className="text-xs text-muted-foreground">{[l.city, l.country].filter(Boolean).join(", ")}</p>
+                {l.follow_up_at ? <FollowUpBadge at={l.follow_up_at} /> : null}
               </div>
-              <PriorityBadge priority={l.priority} />
             </Link>
           ))
         )}
@@ -344,6 +380,7 @@ function RecentLeads({ items }: { items: DashboardStats["recent_leads"] }) {
     </Card>
   );
 }
+
 
 function RecentActivity({ items }: { items: DashboardStats["recent_activity"] }) {
   const { t, locale, eventText } = useI18n();
@@ -509,25 +546,17 @@ export function Overview() {
 
       {empty ? (
         <>
+          {/* The welcome hero above already carries the one "New campaign" button. */}
           {data.active_campaigns.length ? <ActiveSearches items={data.active_campaigns} /> : null}
-          <Card className="relative overflow-hidden">
-            <CardContent className="flex flex-col items-center gap-4 p-10 text-center">
-              <span className="flex size-14 items-center justify-center rounded-2xl bg-ink-900 text-signal-400">
-                <Sparkles className="size-7" />
-              </span>
-              <p className="font-display text-xl font-semibold">{t.overview.emptyTitle}</p>
-              <p className="max-w-md text-sm text-muted-foreground">{t.overview.emptyBody}</p>
-              <Button asChild variant="ink" size="lg">
-                <Link href="/app/campaigns/new">{t.nav.newCampaign}</Link>
-              </Button>
-            </CardContent>
-          </Card>
         </>
       ) : (
         <>
           <div className="grid gap-4 lg:grid-cols-3">
             <NextActions items={data.next_actions} />
-            <ActiveSearches items={data.active_campaigns} />
+            <div className="space-y-4">
+              <FollowUps />
+              <ActiveSearches items={data.active_campaigns} />
+            </div>
           </div>
 
           <div>
@@ -540,9 +569,9 @@ export function Overview() {
             <p className="mt-2 text-xs text-muted-foreground">{t.overview.last30}</p>
           </div>
 
-          <div className="grid gap-4 lg:grid-cols-3">
+          {/* "Recently discovered" is gone: "Contact them today" above already lists the newest leads worth a call. */}
+          <div className="grid gap-4 lg:grid-cols-2">
             <Pipeline counts={data.pipeline} />
-            <RecentLeads items={data.recent_leads} />
             <RecentActivity items={data.recent_activity} />
           </div>
 

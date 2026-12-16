@@ -88,11 +88,14 @@ function AddLeadDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v
 export function LeadsTable({
   campaignId,
   crmStatus = "",
+  followUpDue = false,
   compact = false,
   running = false,
 }: {
   campaignId?: string;
   crmStatus?: string;
+  /** Start on the leads whose follow-up date has come (/app/leads?follow_up=due). */
+  followUpDue?: boolean;
   compact?: boolean;
   /** Campaign still running: mark each row "ready" (scored in this campaign) or "researching". */
   running?: boolean;
@@ -109,6 +112,7 @@ export function LeadsTable({
     min_score: "",
     has_contact: "",
     source: "",
+    follow_up_due: followUpDue ? "true" : "",
     is_demo: "false", // real leads only; demo data is never listed
   });
   const [sort, setSort] = useState<{ sort: string; order: "asc" | "desc" }>({ sort: "score", order: "desc" });
@@ -143,7 +147,15 @@ export function LeadsTable({
       )
     ) : null;
   const pendingRow = (l: LeadRow) => running && !!campaignId && !isReady(l);
-  const activeFilters = Object.entries(filters).filter(([k, v]) => k !== "q" && v !== "").length;
+  // is_demo is a fixed rule, not a filter the customer chose.
+  const activeFilters = Object.entries(filters).filter(([k, v]) => k !== "q" && k !== "is_demo" && v !== "").length;
+  const hiddenFilters = Object.entries(filters).filter(
+    ([k, v]) => !["q", "is_demo", "crm_status", "priority"].includes(k) && v !== "",
+  ).length;
+  const clearFilters = () => {
+    setFilters((f) => ({ ...f, q: "", country: "", industry: "", priority: "", crm_status: "", min_score: "", has_contact: "", source: "", follow_up_due: "" }));
+    setPage(1);
+  };
 
   const bulk = useMutation({
     mutationFn: (body: { action: string; value?: string }) =>
@@ -190,56 +202,72 @@ export function LeadsTable({
 
   return (
     <div className="space-y-3">
+      {/* Search, status and priority are what people filter by every day; the rest waits behind "More filters". */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-0 flex-1 md:min-w-52">
           <Search className="absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
           <Input type="search" name="q" autoComplete="off" aria-label={t.common.search} placeholder={t.common.search} className="ps-9" value={filters.q} onChange={(e) => set("q", e.target.value)} />
         </div>
-        {/* Phones get the filters behind one button; from md up they sit inline (display: contents). */}
-        <Button variant="outline" className="md:hidden" onClick={() => setShowFilters((v) => !v)} aria-expanded={showFilters} aria-controls="lead-filters">
-          <SlidersHorizontal /> {t.common.filters}
-          {activeFilters ? <span className="rounded-full bg-signal-400 px-1.5 text-xs font-semibold text-ink-900">{activeFilters}</span> : null}
+        {!compact ? (
+          <Select aria-label={t.leads.crmStatus} className="w-[calc(50%-0.25rem)] md:w-40" value={filters.crm_status} onChange={(e) => set("crm_status", e.target.value)}>
+            <option value="">{t.leads.crmStatus}</option>
+            {Object.entries(t.crm).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+          </Select>
+        ) : null}
+        <Select aria-label={t.leads.priority} className={cn(compact ? "w-36" : "w-[calc(50%-0.25rem)] md:w-36")} value={filters.priority} onChange={(e) => set("priority", e.target.value)}>
+          <option value="">{t.leads.priority}</option>
+          {Object.entries(t.priority).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+        </Select>
+        <Button variant="outline" onClick={() => setShowFilters((v) => !v)} aria-expanded={showFilters} aria-controls="lead-filters">
+          <SlidersHorizontal /> {t.leads.moreFilters}
+          {hiddenFilters ? <span className="rounded-full bg-signal-400 px-1.5 text-xs font-semibold text-ink-900">{hiddenFilters}</span> : null}
         </Button>
-        <div id="lead-filters" className={cn("w-full grid-cols-2 gap-2 md:contents", showFilters ? "grid" : "hidden")}>
+        {!compact ? (
+          <div className="flex gap-2 md:ms-auto">
+            <Button variant="outline" onClick={() => setAdding(true)}>
+              <Plus /> {t.leads.add}
+            </Button>
+            <Button variant="outline" onClick={() => exportFiltered("xlsx")} title={selected.size ? `${selected.size} ${t.leads.selected}` : undefined}>
+              <Download /> {t.campaigns.exportResults}
+            </Button>
+          </div>
+        ) : null}
+      </div>
+      {showFilters ? (
+        <div id="lead-filters" className="grid grid-cols-2 gap-2 rounded-lg border bg-muted/30 p-3 md:grid-cols-3 xl:grid-cols-6">
           {!compact ? (
             <>
-              <Select aria-label={t.campaigns.country} className="w-full md:w-32" value={filters.country} onChange={(e) => set("country", e.target.value)}>
+              <Select aria-label={t.campaigns.country} value={filters.country} onChange={(e) => set("country", e.target.value)}>
                 <option value="">{t.campaigns.country}</option>
                 {meta.data?.countries.map((c) => <option key={c.code} value={c.code}>{locale === "ar" ? c.name_ar : c.code}</option>)}
               </Select>
-              <Select aria-label={t.leads.industry} className="w-full md:w-40" value={filters.industry} onChange={(e) => set("industry", e.target.value)}>
+              <Select aria-label={t.leads.industry} value={filters.industry} onChange={(e) => set("industry", e.target.value)}>
                 <option value="">{t.leads.industry}</option>
                 {meta.data?.industries.map((i) => <option key={i.key} value={i.key}>{locale === "ar" ? i.ar : i.en}</option>)}
               </Select>
-              <Select aria-label={t.leads.crmStatus} className="w-full md:w-40" value={filters.crm_status} onChange={(e) => set("crm_status", e.target.value)}>
-                <option value="">{t.leads.crmStatus}</option>
-                {Object.entries(t.crm).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-              </Select>
-              <Select aria-label={t.leads.source} className="w-full md:w-32" value={filters.source} onChange={(e) => set("source", e.target.value)}>
+              <Select aria-label={t.leads.source} value={filters.source} onChange={(e) => set("source", e.target.value)}>
                 <option value="">{t.leads.source}</option>
-                {["google_maps", "osm", "directories", "social_discovery", "import", "brave", "hunter", "x", "facebook", "manual"].map((s) => <option key={s} value={s}>{t.customerSources[s]?.name ?? source(s)}</option>)}
+                {["google_maps", "osm", "directories", "social_discovery", "brave", "hunter", "x", "facebook", "manual"].map((s) => <option key={s} value={s}>{t.customerSources[s]?.name ?? source(s)}</option>)}
               </Select>
             </>
           ) : null}
-          <Select aria-label={t.leads.priority} className="w-full md:w-36" value={filters.priority} onChange={(e) => set("priority", e.target.value)}>
-            <option value="">{t.leads.priority}</option>
-            {Object.entries(t.priority).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-          </Select>
-          <Select aria-label={t.leads.contacts} className="w-full md:w-36" value={filters.has_contact} onChange={(e) => set("has_contact", e.target.value)}>
+          <Select aria-label={t.leads.contacts} value={filters.has_contact} onChange={(e) => set("has_contact", e.target.value)}>
             <option value="">{t.leads.contacts}</option>
             <option value="true">{t.leads.withContacts}</option>
-            <option value="false">{t.common.notFound}</option>
+            <option value="false">{t.leads.noContacts}</option>
           </Select>
-          <Input aria-label={t.leads.minScore} type="number" min={0} max={100} placeholder={t.leads.minScore} className="w-full md:w-28" value={filters.min_score} onChange={(e) => set("min_score", e.target.value)} />
-          {!compact ? (
-            <Button variant="outline" size="sm" onClick={() => setAdding(true)}>
-              <Plus /> {t.leads.add}
+          <Select aria-label={t.outreach.followUpsDue} value={filters.follow_up_due} onChange={(e) => set("follow_up_due", e.target.value)}>
+            <option value="">{t.outreach.followUp}</option>
+            <option value="true">{t.outreach.followUpsDue}</option>
+          </Select>
+          <Input aria-label={t.leads.minScore} type="number" min={0} max={100} placeholder={t.leads.minScore} value={filters.min_score} onChange={(e) => set("min_score", e.target.value)} />
+          {activeFilters ? (
+            <Button variant="ghost" size="sm" className="col-span-full justify-self-start" onClick={clearFilters}>
+              {t.leads.clearFilters}
             </Button>
           ) : null}
-          <Button variant="outline" size="sm" onClick={() => exportFiltered("csv")}><Download /> CSV</Button>
-          <Button variant="outline" size="sm" onClick={() => exportFiltered("xlsx")}><Download /> XLSX</Button>
         </div>
-      </div>
+      ) : null}
 
       {selected.size > 0 ? (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-rasd-500/40 bg-rasd-500/10 p-2 text-xs">
@@ -259,7 +287,13 @@ export function LeadsTable({
       ) : error ? (
         <ErrorState error={error} onRetry={() => refetch()} />
       ) : !data || data.items.length === 0 ? (
-        running ? <LoadingState rows={4} /> : <EmptyState title={t.common.empty} />
+        running ? (
+          <LoadingState rows={4} />
+        ) : activeFilters || filters.q ? (
+          <EmptyState title={t.leads.noMatch} action={<Button variant="outline" onClick={clearFilters}>{t.leads.clearFilters}</Button>} />
+        ) : (
+          <EmptyState title={t.common.empty} />
+        )
       ) : (
         <Card className={isFetching ? "opacity-80 transition-opacity" : undefined}>
           {/* Phones: one tappable card per lead; the 11-column table only from md up. */}

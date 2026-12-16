@@ -20,7 +20,7 @@ export function pageMetadata(path: string, title: string, description: string): 
       title,
       description,
       url: path,
-      siteName: "رصد · Rasd",
+      siteName: "رصد · رادار العملاء",
       locale: "ar_SA",
       alternateLocale: ["en_US"],
       type: "website",

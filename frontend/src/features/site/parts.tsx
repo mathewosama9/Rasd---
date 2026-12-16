@@ -66,7 +66,7 @@ export function Section({
   );
 }
 
-/** Small pill above a heading, with the brand's lime "ping". */
+/** Small pill above a heading, with the brand's Ember "ping". */
 export function Eyebrow({ children, onDark = false, className }: { children: React.ReactNode; onDark?: boolean; className?: string }) {
   return (
     <p

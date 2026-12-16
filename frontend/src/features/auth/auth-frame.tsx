@@ -4,6 +4,7 @@ import { Languages } from "lucide-react";
 import Link from "next/link";
 
 import { Lockup } from "@/components/brand/logo";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { LeadsTableMockup } from "@/features/site/mockups";
 import { RadarBackdrop } from "@/features/site/motion";
 import { useI18n } from "@/i18n/provider";
@@ -18,15 +19,18 @@ export function AuthFrame({ children, wide = false }: { children: React.ReactNod
       <div className="flex flex-col px-5 py-6 md:px-12">
         <div className="flex items-center justify-between">
           <Link href="/" aria-label={t.appName}>
-            <Lockup locale={locale} />
+            <Lockup locale={locale} descriptor />
           </Link>
-          <button
-            type="button"
-            onClick={() => setLocale(locale === "en" ? "ar" : "en")}
-            className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
-          >
-            <Languages className="size-4" aria-hidden /> {locale === "en" ? "العربية" : "English"}
-          </button>
+          <div className="flex items-center gap-3">
+            <ThemeToggle />
+            <button
+              type="button"
+              onClick={() => setLocale(locale === "en" ? "ar" : "en")}
+              className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
+            >
+              <Languages className="size-4" aria-hidden /> {locale === "en" ? "العربية" : "English"}
+            </button>
+          </div>
         </div>
         <div className="flex flex-1 items-center justify-center py-10">
           <div className={cn("w-full", wide ? "max-w-md" : "max-w-sm")}>{children}</div>

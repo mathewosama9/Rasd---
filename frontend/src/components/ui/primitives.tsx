@@ -193,7 +193,7 @@ export const Tabs = RTabs.Root;
 export function TabsList({ className, ...props }: React.ComponentProps<typeof RTabs.List>) {
   return (
     <RTabs.List
-      className={cn("inline-flex h-9 flex-wrap items-center gap-1 rounded-lg bg-muted p-1 text-muted-foreground", className)}
+      className={cn("inline-flex min-h-9 flex-wrap items-center gap-1 rounded-lg bg-muted p-1 text-muted-foreground", className)}
       {...props}
     />
   );

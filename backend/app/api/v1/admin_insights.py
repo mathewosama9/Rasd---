@@ -16,7 +16,9 @@ from app.models import (
     ContactRequest,
     CreditTransaction,
     LeadAssessment,
+    NotificationDelivery,
     OutreachDraft,
+    ProviderConfiguration,
     ProviderUsage,
     Testimonial,
     TopUpRequest,
@@ -24,7 +26,16 @@ from app.models import (
     Workspace,
     WorkspaceMember,
 )
-from app.models.enums import ApprovalStatus, CreditKind, Role, TestimonialSource, TestimonialStatus, TopUpStatus
+from app.models.enums import (
+    ApprovalStatus,
+    CreditKind,
+    DeliveryStatus,
+    Role,
+    TestimonialSource,
+    TestimonialStatus,
+    TopUpStatus,
+)
+from app.services import paypal
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -66,6 +77,17 @@ async def overview(p: SuperPrincipal, db: DB) -> dict:
             await db.execute(
                 select(TopUpRequest.currency, func.sum(TopUpRequest.amount))
                 .where(*approved, TopUpRequest.reviewed_at >= d30)
+                .group_by(TopUpRequest.currency)
+            )
+        ).all()
+    ]
+    # The same window one period earlier, so the tile can say "up/down from last month".
+    revenue_prev_30d = [
+        {"currency": c, "amount": float(a)}
+        for c, a in (
+            await db.execute(
+                select(TopUpRequest.currency, func.sum(TopUpRequest.amount))
+                .where(*approved, TopUpRequest.reviewed_at >= now - timedelta(days=60), TopUpRequest.reviewed_at < d30)
                 .group_by(TopUpRequest.currency)
             )
         ).all()
@@ -172,10 +194,29 @@ async def overview(p: SuperPrincipal, db: DB) -> dict:
         ).all()
     ]
 
+    # Platform health the overview shows as fixed tiles: a stopped source, failed notifications, PayPal.
+    providers_down = await db.scalar(
+        select(func.count())
+        .select_from(ProviderConfiguration)
+        .where(
+            ProviderConfiguration.workspace_id.is_(None),
+            ProviderConfiguration.enabled.is_(True),
+            ProviderConfiguration.last_status.is_not(None),
+            ProviderConfiguration.last_status != "connected",
+        )
+    )
+    notify_failed = await db.scalar(
+        select(func.count()).where(
+            NotificationDelivery.status == DeliveryStatus.FAILED,
+            NotificationDelivery.updated_at >= now - timedelta(days=1),
+        )
+    )
+    paypal_connected = bool(await paypal.credentials(db))
+
     return {
         "users": {"last_7d": users_7d, "last_30d": users_30d, "total": users_total},
         "workspaces": {"total": workspaces_total, "active_30d": active_30d},
-        "revenue": {"last_30d": revenue_30d, "total": revenue_total, "monthly": monthly},
+        "revenue": {"last_30d": revenue_30d, "prev_30d": revenue_prev_30d, "total": revenue_total, "monthly": monthly},
         "credits_used_30d": int(credits_30d),
         "attention": {
             "pending_topups": pending_topups,
@@ -185,6 +226,9 @@ async def overview(p: SuperPrincipal, db: DB) -> dict:
             "new_contacts": new_contacts,
             "pending_reviews": pending_reviews,
             "sample_reviews": sample_reviews,
+            "providers_down": int(providers_down or 0),
+            "notify_failed_24h": int(notify_failed or 0),
+            "paypal_connected": paypal_connected,
         },
         "funnel": {"signed_up": signed, "verified": verified, "first_search": searched, "paid": bought},
         "daily": [{"date": d, "signups": at(signups, d), "credits_used": at(used, d)} for d in days],

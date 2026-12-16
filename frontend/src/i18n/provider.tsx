@@ -41,6 +41,7 @@ const SOURCE_GROUP: Record<string, keyof Dictionary["sourceGroups"]> = {
   hunter: "contacts",
   apollo: "contacts",
   lusha: "contacts",
+  truecaller: "contacts",
   decision_maker: "contacts",
   deepseek: "ai",
   anthropic: "ai",

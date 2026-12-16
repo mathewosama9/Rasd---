@@ -129,6 +129,42 @@ async def _deliver() -> dict:
         return await deliver_due(db)
 
 
+@celery_app.task(name="app.workers.tasks.run_due_schedules")
+def run_due_schedules() -> dict:
+    """Recurring campaigns (services/schedules.py): start the cycles that are due. Rows are claimed with SKIP LOCKED,
+    so an overlapping tick (a slow one, or two beat processes) can never start the same cycle twice."""
+    return asyncio.run(_run_due_schedules())
+
+
+async def _run_due_schedules() -> dict:
+    from app.services.schedules import run_due
+
+    async with worker_session() as db:
+        return await run_due(db)
+
+
+@celery_app.task(name="app.workers.tasks.deliver_webhooks")
+def deliver_webhooks() -> dict:
+    """Send the queued webhook events. One run at a time (rows are also locked with SKIP LOCKED)."""
+    lock = sync_redis().lock("lock:webhooks-deliver", timeout=60 * 10, blocking=False)
+    if not lock.acquire(blocking=False):
+        return {"skipped": "another webhook run is active"}
+    try:
+        return asyncio.run(_deliver_webhooks())
+    finally:
+        try:
+            lock.release()
+        except Exception:  # noqa: BLE001 - expired already
+            log.debug("webhook lock release skipped")
+
+
+async def _deliver_webhooks() -> dict:
+    from app.services.webhooks import deliver_due
+
+    async with worker_session() as db:
+        return await deliver_due(db)
+
+
 @celery_app.task(name="app.workers.tasks.notification_daily_checks")
 def notification_daily_checks() -> dict:
     return asyncio.run(_daily_checks())

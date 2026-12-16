@@ -66,6 +66,8 @@ export interface CampaignStats {
   provider_failures?: number;
   ai_provider?: string | null;
   progress?: { percent: number | null; completed_units: number; total_units: number | null };
+  /** Platform admins only: the screening pool behind the delivered leads (never sent to clients). */
+  internal?: { screened: number; delivered: number; ready: number; pending: number; no_contact: number };
 }
 
 export interface CampaignSource {
@@ -83,6 +85,7 @@ export interface Campaign {
   stage: string;
   origin: string;
   is_demo: boolean;
+  schedule_id?: string | null;
   country: string;
   city: string | null;
   region: string | null;
@@ -136,6 +139,8 @@ export interface LeadRow {
   tags: string[];
   outreach_eligible: boolean;
   updated_at: string;
+  follow_up_at?: string | null;
+  last_contacted_at?: string | null;
 }
 
 export interface Contact {
@@ -221,6 +226,8 @@ export interface LeadDetail {
     latest_score: number | null;
     latest_priority: string | null;
     address: string | null;
+    follow_up_at?: string | null;
+    last_contacted_at?: string | null;
   };
   contacts: Contact[];
   sources: { id: string; provider_key: string; source_url: string; title: string | null; snippet: string | null; discovered_at: string; campaign_id: string | null }[];
@@ -235,6 +242,17 @@ export interface LeadDetail {
   drafts: Draft[];
   outreach_eligible: boolean;
   suppressed: boolean;
+}
+
+export interface Mailbox {
+  connected: boolean;
+  host: string;
+  port: number;
+  security: "ssl" | "starttls" | "none";
+  username: string;
+  from_name: string;
+  from_email: string;
+  password_set: boolean;
 }
 
 export interface Provider {
@@ -453,4 +471,59 @@ export interface NotificationPrefs {
   }[];
   telegram_linked: boolean;
   email_verified: boolean;
+}
+
+export interface WebhookEndpoint {
+  id: string;
+  url: string;
+  events: string[];
+  active: boolean;
+  last_status: "ok" | "failing" | "disabled" | null;
+  last_error: string | null;
+  last_success_at: string | null;
+  disabled_at: string | null;
+  created_at: string;
+  inbound_url: string;
+  secret?: string; // only right after it was created or regenerated
+}
+
+export interface WebhookDelivery {
+  id: string;
+  event: string;
+  status: "pending" | "sent" | "failed";
+  attempts: number;
+  response_code: number | null;
+  last_error: string | null;
+  next_attempt_at: string | null;
+  sent_at: string | null;
+  created_at: string;
+}
+
+export type ScheduleFrequency = "weekly" | "monthly";
+
+export interface CampaignSchedule {
+  id: string;
+  campaign_id: string;
+  campaign_name: string;
+  frequency: ScheduleFrequency;
+  active: boolean;
+  next_run_at: string;
+  paused_reason: string | null;
+  paused_at: string | null;
+  last_run_at: string | null;
+  last_cycle: {
+    id: string;
+    name: string;
+    status: CampaignStatus;
+    new_clients: number;
+    credits_used: number;
+    created_at: string;
+  } | null;
+  created_at: string;
+}
+
+export interface ScheduleSummary {
+  active: number;
+  due_today: number;
+  paused: Record<string, number>;
 }

@@ -124,7 +124,9 @@ class BrowserSession:
                 await self._pw.stop()
                 self._pw = None
                 # Playwright puts the whole browser log in the message: keep it in our log, not in the activity feed.
-                log.warning("chromium launch failed", extra={"attempt": attempt + 1, "detail": str(exc)[:4000]})
+                # The remote endpoint can carry its access token in the URL: never log it.
+                detail = str(exc).replace(remote, "<remote browser>") if remote else str(exc)
+                log.warning("chromium launch failed", extra={"attempt": attempt + 1, "detail": detail[:4000]})
                 if attempt == len(LAUNCH_RETRY_WAITS):
                     busy = any(m in str(exc) for m in _BUSY_MARKERS)
                     raise BrowserUnavailable(

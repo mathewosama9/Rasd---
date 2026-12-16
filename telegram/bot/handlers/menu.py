@@ -134,9 +134,10 @@ async def export_cb(cb: CallbackQuery, lang: str) -> None:
     await cb.answer()
 
 
-@router.callback_query(F.data == "m:export:qualified")
+@router.callback_query(F.data.in_({"m:export:qualified", "m:export:qualified:xlsx"}))
 async def export_qualified(cb: CallbackQuery, lang: str, api: BackendClient) -> None:
-    content = await api.leads_csv(cb.from_user.id)
-    await cb.message.answer_document(BufferedInputFile(content, filename="rasd-leads.csv"),
+    fmt = "xlsx" if cb.data.endswith(":xlsx") else "csv"
+    content = await api.leads_file(cb.from_user.id, fmt)
+    await cb.message.answer_document(BufferedInputFile(content, filename=f"rasd-leads.{fmt}"),
                                      caption=t("export_caption", lang))
     await cb.answer()

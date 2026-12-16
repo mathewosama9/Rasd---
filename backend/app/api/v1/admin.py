@@ -52,6 +52,8 @@ class SettingsIO(BaseModel):
     payment_instructions_en: str = Field(default="", max_length=4000)
     # New self-signups wait for approval (off: only possible duplicate accounts wait).
     signup_review: bool = True
+    # Emails one workspace may send to its leads per day from its own mailbox.
+    outreach_daily_limit: int = Field(default=50, ge=0, le=5000)
     research_defaults: ResearchDefaults = Field(default_factory=ResearchDefaults)
 
     @field_validator("research_defaults", mode="before")
@@ -218,7 +220,7 @@ class AdminTopUpOut(TopUpOut):
     requested_by: str | None
 
 
-async def _topup_rows(db: DB, where: list) -> list[AdminTopUpOut]:
+async def _topup_rows(db: DB, where: list, *, offset: int = 0, limit: int = 200) -> list[AdminTopUpOut]:
     rows = (
         await db.execute(
             select(TopUpRequest, Workspace.name, User.email)
@@ -226,7 +228,8 @@ async def _topup_rows(db: DB, where: list) -> list[AdminTopUpOut]:
             .outerjoin(User, User.id == TopUpRequest.created_by)
             .where(*where)
             .order_by(TopUpRequest.created_at.desc())
-            .limit(200)
+            .offset(offset)
+            .limit(limit)
         )
     ).all()
     return [
@@ -238,8 +241,20 @@ async def _topup_rows(db: DB, where: list) -> list[AdminTopUpOut]:
 
 
 @router.get("/topups", response_model=list[AdminTopUpOut])
-async def list_topups(p: SuperPrincipal, db: DB, status: TopUpStatus | None = None) -> list[AdminTopUpOut]:
-    return await _topup_rows(db, [TopUpRequest.status == status] if status else [])
+async def list_topups(
+    p: SuperPrincipal,
+    db: DB,
+    status: TopUpStatus | None = None,
+    q: str | None = Query(None, max_length=120),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+) -> list[AdminTopUpOut]:
+    """Newest first. `q` matches the workspace name, the requester's email or the payment reference."""
+    where: list = [TopUpRequest.status == status] if status else []
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        where.append(or_(Workspace.name.ilike(like), User.email.ilike(like), TopUpRequest.reference.ilike(like)))
+    return await _topup_rows(db, where, offset=(page - 1) * page_size, limit=page_size)
 
 
 @router.get("/topups/{topup_id}/receipt")

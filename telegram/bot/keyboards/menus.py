@@ -1,11 +1,12 @@
 """Inline keyboards. callback_data scheme (each value stays under Telegram's 64-byte limit):
 
-m:<item>              main menu items
+m:<item>              main menu items (m:export:qualified[:xlsx] sends the qualified leads as csv or xlsx)
 w:<step>[:<value>]    new-search wizard (w:back, w:cancel, w:ai, w:go, w:edit:<field>)
-c:<action>:<id|page>  campaigns (c:prog/pause/resume/cancel/retry/res/top/csv are also sent by the worker)
+c:<action>:<id|page>  campaigns (c:prog/pause/resume/cancel/retry/res/top/csv/more are also sent by the worker;
+                      c:xlsx; c:more opens the "get more" choices c:m10/c:m20/c:m50)
 l:<action>:...        leads: l:p:<page>:<qualified 0|1>[:<campaign>], l:v:<id>, l:s:<id>, l:st:<id>:<status>,
-                      l:n:<id>, l:back
-b:<action>[:<value>]  credits: b:bal, b:pkgs, b:pkg:<id>, b:mth:<method>, b:skipref, b:cancel
+                      l:n:<id>, l:wa:<id> (log a WhatsApp send, then reply with the wa.me link), l:back
+b:<action>[:<value>]  credits: b:bal, b:pkgs, b:pkg:<id>, b:cancel
 adm:<action>:...      platform admin signup review: adm:home, adm:list:<p|s>:<page>, adm:u:<user>,
                       adm:ok:<user>, adm:no:<user>, adm:nr:<user>:<dup|fake|x> (adm:ok/no/u also sent by the backend)
 """
@@ -164,13 +165,15 @@ def count_kb(lang: str) -> InlineKeyboardMarkup:
     return b.as_markup()
 
 
-def summary_kb(lang: str, ai: bool, can_start: bool, need_topup: bool) -> InlineKeyboardMarkup:
+def summary_kb(lang: str, ai: bool | None, can_start: bool, need_topup: bool) -> InlineKeyboardMarkup:
+    """`ai` is None for customers: smart analysis is a platform setting, so only platform admins get the toggle."""
     b = InlineKeyboardBuilder()
     if can_start:
         b.row(_btn(t("btn_start", lang), "w:go"))
     if need_topup:
         b.row(_btn(t("btn_topup", lang), "b:pkgs"))
-    b.row(_btn(t("btn_toggle_ai", lang, v=t("on" if ai else "off", lang)), "w:ai"))
+    if ai is not None:
+        b.row(_btn(t("btn_toggle_ai", lang, v=t("on" if ai else "off", lang)), "w:ai"))
     b.row(_btn(t("btn_edit_place", lang), "w:edit:country"), _btn(t("btn_edit_industry", lang), "w:edit:industry"))
     b.row(_btn(t("btn_edit_count", lang), "w:edit:count"))
     _nav(b, lang)
@@ -191,11 +194,26 @@ def campaigns_kb(items: list[dict], page: int, pages: int, lang: str) -> InlineK
         nav.append(_btn(t("next", lang), f"c:list:{page + 1}"))
     if nav:
         b.row(*nav)
+    b.row(_btn(t("btn_schedules", lang), "s:list"))
     b.row(_btn(t("btn_new", lang), "m:new"), *menu_row(lang))
     return b.as_markup()
 
 
-def campaign_kb(cid: str, status: str, lang: str) -> InlineKeyboardMarkup:
+def schedules_kb(items: list[dict], lang: str) -> InlineKeyboardMarkup:
+    """Stop or resume each repeating search (numbers match the list text)."""
+    b = InlineKeyboardBuilder()
+    for i, s in enumerate(items, 1):
+        if s["active"]:
+            freq = "m" if s["frequency"] == "monthly" else "w"
+            b.button(text=t("btn_sched_stop", lang, i=i), callback_data=f"s:stop:{freq}:{s['campaign_id']}")
+        else:
+            b.button(text=t("btn_sched_resume", lang, i=i), callback_data=f"s:res:{s['id']}")
+    b.adjust(2)
+    b.row(_btn(t("btn_all_campaigns", lang), "c:list:1"), *menu_row(lang))
+    return b.as_markup()
+
+
+def campaign_kb(cid: str, status: str, lang: str, repeatable: bool = False) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     if status in RUNNING:
         b.row(_btn(t("btn_progress", lang), f"c:prog:{cid}"))
@@ -204,13 +222,29 @@ def campaign_kb(cid: str, status: str, lang: str) -> InlineKeyboardMarkup:
         b.row(_btn(t("btn_resume", lang), f"c:resume:{cid}"), _btn(t("btn_stop", lang), f"c:cancel:{cid}"))
     else:
         b.row(_btn(t("btn_best", lang), f"c:top:{cid}"), _btn(t("btn_results", lang), f"c:res:{cid}"))
-        b.row(_btn(t("btn_csv", lang), f"c:csv:{cid}"))
+        b.row(_btn(t("btn_xlsx", lang), f"c:xlsx:{cid}"), _btn(t("btn_csv", lang), f"c:csv:{cid}"))
         if status in ("failed", "partially_completed"):
             b.row(_btn(t("btn_retry", lang), f"c:retry:{cid}"))
+        if status in MORE_STATUSES:
+            b.row(_btn(t("btn_more", lang), f"c:more:{cid}"))
+        if repeatable:
+            b.row(_btn(t("btn_repeat_weekly", lang), f"c:rep:{cid}"))
     dash = dashboard_button(lang, f"/app/campaigns/{cid}")
     if dash:
         b.row(dash)
     b.row(_btn(t("btn_all_campaigns", lang), "c:list:1"), *menu_row(lang))
+    return b.as_markup()
+
+
+MORE_STATUSES = ("completed", "partially_completed", "cancelled")
+MORE_CHOICES = (10, 20, 50)
+
+
+def more_kb(cid: str, lang: str) -> InlineKeyboardMarkup:
+    """How many more clients to get from a finished search (backend POST /campaigns/{id}/more)."""
+    b = InlineKeyboardBuilder()
+    b.row(*[_btn(f"+{num(n)}", f"c:m{n}:{cid}") for n in MORE_CHOICES])
+    b.row(_btn(t("back", lang), f"c:view:{cid}"))
     return b.as_markup()
 
 
@@ -243,8 +277,8 @@ def leads_kb(items: list[dict], page: int, pages: int, qualified: bool, cid: str
 def lead_kb(lead_id: str, lang: str, whatsapp: str | None, website: str | None) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     links = []
-    if whatsapp:
-        links.append(InlineKeyboardButton(text=t("btn_whatsapp", lang), url=f"https://wa.me/{whatsapp}"))
+    if whatsapp:  # a callback, not a link: the bot records the send, then hands over the wa.me link
+        links.append(_btn(t("btn_whatsapp", lang), f"l:wa:{lead_id}"))
     if website and website.startswith(("http://", "https://")):
         links.append(InlineKeyboardButton(text=t("btn_website", lang), url=website))
     if links:
@@ -267,13 +301,21 @@ def crm_kb(lead_id: str, current: str | None, lang: str) -> InlineKeyboardMarkup
     return b.as_markup()
 
 
+def whatsapp_open_kb(url: str, lead_id: str, lang: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=t("btn_open_whatsapp", lang), url=url)],
+        [_btn(t("back", lang), f"l:v:{lead_id}")],
+    ])
+
+
 def note_kb(lead_id: str, lang: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[_btn(t("cancel", lang), f"l:v:{lead_id}")]])
 
 
 def export_kb(lang: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [_btn(t("btn_export_qualified", lang), "m:export:qualified")],
+        [_btn(t("btn_export_qualified_xlsx", lang), "m:export:qualified:xlsx")],
+        [_btn(t("btn_export_qualified_csv", lang), "m:export:qualified")],
         [_btn(t("btn_mine", lang), "c:list:1")],
         menu_row(lang),
     ])

@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { useI18n } from "@/i18n/provider";
 
 /**
- * "Radar Hunt": an original mini-game shown while a campaign runs. Dots appear on the brand radar; green ones are
+ * "Radar Hunt": an original mini-game shown while a campaign runs. Dots appear on the brand radar; Ember (orange) ones are
  * good-fit clients (tap them), grey ones are poor fits (avoid them). 30-second rounds that speed up gradually.
  */
 
@@ -172,20 +172,20 @@ export function RadarHunt({
         <svg viewBox="0 0 200 200" className="size-full" role="group" aria-label={t.game.title}>
           <defs>
             <radialGradient id="rh-bg" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stopColor="#076b4d" />
-              <stop offset="100%" stopColor="#05261c" />
+              <stop offset="0%" stopColor="#4a2380" />
+              <stop offset="100%" stopColor="#1a0b2e" />
             </radialGradient>
             <linearGradient id="rh-sweep" x1="0" y1="0" x2="1" y2="0">
-              <stop offset="0%" stopColor="#c8f169" stopOpacity="0" />
-              <stop offset="100%" stopColor="#c8f169" stopOpacity="0.35" />
+              <stop offset="0%" stopColor="#f04a1d" stopOpacity="0" />
+              <stop offset="100%" stopColor="#f04a1d" stopOpacity="0.35" />
             </linearGradient>
           </defs>
           <circle cx="100" cy="100" r="96" fill="url(#rh-bg)" />
           {[24, 48, 72, 96].map((r) => (
-            <circle key={r} cx="100" cy="100" r={r} fill="none" stroke="#3cc594" strokeOpacity="0.25" />
+            <circle key={r} cx="100" cy="100" r={r} fill="none" stroke="#b9a9d9" strokeOpacity="0.25" />
           ))}
-          <line x1="4" y1="100" x2="196" y2="100" stroke="#3cc594" strokeOpacity="0.15" />
-          <line x1="100" y1="4" x2="100" y2="196" stroke="#3cc594" strokeOpacity="0.15" />
+          <line x1="4" y1="100" x2="196" y2="100" stroke="#b9a9d9" strokeOpacity="0.15" />
+          <line x1="100" y1="4" x2="100" y2="196" stroke="#b9a9d9" strokeOpacity="0.15" />
           {!reduced ? (
             <g className="animate-sweep" style={{ transformBox: "view-box", transformOrigin: "100px 100px" }}>
               <path d="M100 100 L196 100 A96 96 0 0 0 183 52 Z" fill="url(#rh-sweep)" />
@@ -217,13 +217,13 @@ export function RadarHunt({
                   >
                     {/* generous invisible hit area for fingers */}
                     <circle cx={d.x} cy={d.y} r="14" fill="transparent" />
-                    {d.good ? <circle cx={d.x} cy={d.y} r={reduced ? 8 : 6 + 4 * age} fill="#c8f169" fillOpacity={0.25} /> : null}
+                    {d.good ? <circle cx={d.x} cy={d.y} r={reduced ? 8 : 6 + 4 * age} fill="#f04a1d" fillOpacity={0.25} /> : null}
                     <circle
                       cx={d.x}
                       cy={d.y}
                       r="6"
-                      fill={d.good ? "#c8f169" : "#9ca3af"}
-                      stroke={d.good ? "#ddf79f" : "#6b7280"}
+                      fill={d.good ? "#f04a1d" : "#9ca3af"}
+                      stroke={d.good ? "#f7845f" : "#6b7280"}
                       strokeWidth="1.5"
                     />
                   </g>

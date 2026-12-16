@@ -1,16 +1,25 @@
 """Leads: paged best/all lists, the full lead card (contacts, why it fits, WhatsApp), CRM status and notes."""
 import math
 from html import escape
+from urllib.parse import quote
 
 from aiogram import F, Router
 from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
-from bot.formatting import lead_card, leads_page, whatsapp_number
+from bot.formatting import lead_card, leads_page, whatsapp_contact, whatsapp_number
 from bot.i18n import t
-from bot.keyboards.menus import BOT_CRM_STATUSES, back_menu_kb, crm_kb, lead_kb, leads_kb, note_kb
-from bot.services.api import BackendClient
+from bot.keyboards.menus import (
+    BOT_CRM_STATUSES,
+    back_menu_kb,
+    crm_kb,
+    lead_kb,
+    leads_kb,
+    note_kb,
+    whatsapp_open_kb,
+)
+from bot.services.api import ApiError, BackendClient
 from bot.states.campaign import NoteInput
 from bot.ui import show
 
@@ -94,6 +103,33 @@ async def set_status(cb: CallbackQuery, lang: str, api: BackendClient) -> None:
     await api.update_lead(cb.from_user.id, lead_id, crm_status=status)
     await show_lead(cb, lead_id, lang, api)
     await cb.answer(t("status_saved", lang))
+
+
+@router.callback_query(F.data.startswith("l:wa:"))
+async def whatsapp_cb(cb: CallbackQuery, lang: str, api: BackendClient) -> None:
+    """Record the WhatsApp send through the same API as the dashboard, then hand over the wa.me link. If recording
+    fails for any reason other than do-not-contact, the link is still given: logging never blocks the chat."""
+    lead_id = cb.data.split(":")[2]
+    d = await api.lead(cb.from_user.id, lead_id)
+    number, contact_id = whatsapp_contact(d.get("contacts", []))
+    if not number:
+        await cb.answer(t("expired_button", lang), show_alert=True)
+        return
+    draft = next(iter(d.get("drafts") or []), None) or {}
+    try:
+        await api.log_outreach(cb.from_user.id, lead_id, "sent_whatsapp", contact_id=contact_id,
+                               draft_id=draft.get("id"))
+    except ApiError as exc:
+        if exc.code in ("do_not_contact", "suppressed"):
+            await cb.answer(t("wa_blocked", lang), show_alert=True)
+            return
+    except Exception:  # noqa: BLE001 - the backend is down: the customer still gets their chat link
+        pass
+    message = draft.get("whatsapp_message") or ""
+    url = f"https://wa.me/{number}" + (f"?text={quote(message)}" if message else "")
+    await cb.message.answer(t("wa_ready", lang, name=escape(d["business"]["name"])),
+                            reply_markup=whatsapp_open_kb(url, lead_id, lang))
+    await cb.answer()
 
 
 @router.callback_query(F.data.startswith("l:n:"))

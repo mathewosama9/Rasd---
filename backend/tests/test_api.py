@@ -59,14 +59,14 @@ async def test_full_demo_campaign_flow(client, dispatched, db):
     detail = (await client.get(f"/api/v1/campaigns/{camp['id']}")).json()
     s = detail["stats"]
     assert s["target"] == 8
-    assert s["unique_leads"] == 10  # max_companies cap; target vs actual reported separately
-    assert s["discovered"] >= s["unique_leads"]
+    assert s["unique_leads"] == 8  # exactly what was asked for, though more were screened
+    assert "discovered" not in s and "internal" not in s  # the screening behind it is not the client's
     assert s["scored"] == s["unique_leads"]
     assert s["progress"]["percent"] == 100.0
     assert s["ai_provider"] == "demo"
     # 7. results visible in dashboard
     leads = (await client.get("/api/v1/leads", params={"campaign_id": camp["id"], "sort": "score"})).json()
-    assert leads["total"] == 10
+    assert leads["total"] == 8
     scores = [x["latest_score"] for x in leads["items"]]
     assert scores == sorted(scores, reverse=True)
     assert all(x["is_demo"] for x in leads["items"])
@@ -77,21 +77,23 @@ async def test_full_demo_campaign_flow(client, dispatched, db):
     # Demo contacts carry the demo restriction label.
     assert all("DEMO" in (c["usage_restrictions"] or "") for c in lead["contacts"])
     stats = (await client.get("/api/v1/dashboard/stats")).json()
-    assert stats["totals"]["businesses"] >= 10
-    assert sum(b["count"] for b in stats["score_distribution"]) >= 10
+    assert stats["totals"]["businesses"] >= 8
+    assert sum(b["count"] for b in stats["score_distribution"]) >= 8
     # 8. export CSV (UTF-8 BOM so Arabic renders in Excel)
     r = await client.get("/api/v1/exports/leads", params={"campaign_id": camp["id"], "format": "csv"})
     assert r.status_code == 200
     assert r.content.startswith("﻿".encode())
     text = r.content.decode("utf-8-sig")
     assert text.splitlines()[0].startswith("Company,Industry")
-    assert len(text.strip().splitlines()) == 11
+    assert len(text.strip().splitlines()) == 9  # header + the 8 delivered
     x = await client.get(f"/api/v1/exports/campaigns/{camp['id']}", params={"format": "xlsx"})
     assert x.status_code == 200 and x.content[:2] == b"PK"
     # events were recorded for every stage
     events = (await client.get(f"/api/v1/campaigns/{camp['id']}/events/history")).json()
     stages = {e["stage"] for e in events}
-    assert {"discovery", "deduplication", "lead_scoring"} <= stages
+    assert {"discovery", "ai_analysis", "notify"} <= stages
+    # Entries that count or name businesses beyond the delivered ones are the platform's, not the client's.
+    assert not {"provider_done", "dedup_done", "scoring_done"} & {(e["data"] or {}).get("t") for e in events}
 
 
 async def test_reanalyze_touches_one_lead_and_respects_campaign_state(client, dispatched, db):
@@ -101,7 +103,11 @@ async def test_reanalyze_touches_one_lead_and_respects_campaign_state(client, di
     camp = await create(client)
     assert await run_latest(camp["id"]) == "completed"
     cid = uuid.UUID(camp["id"])
-    leads = (await db.scalars(select(CampaignLead).where(CampaignLead.campaign_id == cid))).all()
+    leads = (
+        await db.scalars(
+            select(CampaignLead).where(CampaignLead.campaign_id == cid, CampaignLead.delivery == "delivered")
+        )
+    ).all()
     target, other = leads[0], leads[1]
     # Another lead left pending (e.g. a paused run) must not be analysed by a single-lead request.
     other.analyzed = other.scored = False
@@ -134,17 +140,18 @@ async def test_reanalyze_touches_one_lead_and_respects_campaign_state(client, di
     assert await assessments(target.business_id) == before_target + 1
 
 
-async def test_businesses_without_contacts_are_kept(client, dispatched, db):
+async def test_businesses_without_contacts_are_not_delivered(client, dispatched, db):
     camp = await create(client, {**DEMO, "settings": {**DEMO["settings"], "max_companies": 30, "target_count": 30}})
     await run_latest(camp["id"])
     rows = (
         await client.get("/api/v1/leads", params={"campaign_id": camp["id"], "has_contact": False, "page_size": 100})
     ).json()
-    for r in rows["items"]:
-        assert r["contact_count"] == 0
-        assert not r["outreach_eligible"]
+    assert rows["total"] == 0  # nothing to reach them by: neither shown nor counted nor charged
+    leads = (await db.scalars(select(CampaignLead).where(CampaignLead.campaign_id == uuid.UUID(camp["id"])))).all()
+    delivered = sum(1 for x in leads if x.delivery == "delivered")
+    assert delivered + sum(1 for x in leads if x.delivery == "no_contact") == 30
     total = (await client.get("/api/v1/leads", params={"campaign_id": camp["id"]})).json()["total"]
-    assert total == 30
+    assert total == delivered > 0
 
 
 async def test_duplicates_across_campaigns_share_one_business(client, dispatched, db):
@@ -153,13 +160,12 @@ async def test_duplicates_across_campaigns_share_one_business(client, dispatched
     b = await create(client)
     await run_latest(b["id"])
     b_leads = (await db.scalars(select(CampaignLead).where(CampaignLead.campaign_id == uuid.UUID(b["id"])))).all()
-    a_ids = set(
-        (await db.scalars(select(CampaignLead.business_id).where(CampaignLead.campaign_id == uuid.UUID(a["id"])))).all()
-    )
-    # Same deterministic demo seed differs per campaign, but any shared domain must reuse the business row.
+    a_rows = (await db.scalars(select(CampaignLead).where(CampaignLead.campaign_id == uuid.UUID(a["id"])))).all()
+    a_delivered = {x.business_id for x in a_rows if x.delivery == "delivered"}
+    # Same deterministic demo seed differs per campaign, but any shared domain must reuse the business row. Only a
+    # business the client already received counts as known; one A merely screened is still new to them.
     for lead in b_leads:
-        if lead.business_id in a_ids:
-            assert lead.pre_existing
+        assert lead.pre_existing == (lead.business_id in a_delivered)
     ws_id = (await db.get(Business, b_leads[0].business_id)).workspace_id
     domains = (
         await db.scalars(
@@ -180,7 +186,7 @@ async def test_exclude_duplicates_setting(client, dispatched, db):
     b_detail = (await client.get(f"/api/v1/campaigns/{b['id']}")).json()
     leads = (await db.scalars(select(CampaignLead).where(CampaignLead.campaign_id == uuid.UUID(b["id"])))).all()
     assert all(not lead.pre_existing for lead in leads)
-    assert b_detail["stats"]["duplicates_removed"] >= 0
+    assert "duplicates_removed" not in b_detail["stats"]  # platform internals
 
 
 async def test_pause_resume_and_cancel(client, dispatched, db):

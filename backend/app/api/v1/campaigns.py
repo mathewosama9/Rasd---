@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime
 
 from fastapi import APIRouter, Query, Request
+from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sse_starlette.sse import EventSourceResponse
 
@@ -15,6 +16,7 @@ from app.core.errors import AppError, Conflict
 from app.core.redis import async_redis
 from app.models import Campaign, CampaignRun, CampaignSource, JobEvent, Workspace
 from app.models.enums import CampaignStatus, Role
+from app.research import delivery as dlv
 from app.research.analysis.ai_service import AI_PROVIDERS, AIRefused, AIService, AIUnavailable
 from app.research.analysis.heuristic import rule_based_spec
 from app.research.providers.registry import get_discovery_provider
@@ -51,6 +53,7 @@ def campaign_out(c: Campaign, superuser: bool) -> CampaignOut:
             "cost_discovery": 0.0,
             "cost_ai": 0.0,
             "settings": {"target_count": c.settings.get("target_count")},
+            "stats": dlv.client_stats(out.stats),
             "sources": [x.model_copy(update={"last_error": None}) for x in out.sources],
         }
     )
@@ -148,11 +151,8 @@ async def import_preview(body: ImportPreviewIn, p: CurrentPrincipal) -> ImportPr
 @router.post("/estimate", response_model=EstimateOut)
 async def estimate(body: CampaignCreate, p: CurrentPrincipal, db: DB) -> EstimateOut:
     s = get_settings()
-    managed = _managed(p, body)
-    if managed and not body.is_demo:
-        own = [s for s in body.sources if s.provider_key in svc.USER_LIST_SOURCES]
-        sources, settings = await svc.managed_setup(db, p.workspace_id, body.settings.target_count)
-        body = body.model_copy(update={"sources": own or sources, "settings": settings})
+    if _managed(p, body):
+        body = await svc.managed_body(db, p.workspace_id, body, svc.is_demo_request(body))
     providers: dict[str, dict] = {}
     notes: list[str] = []
     requests = 0
@@ -184,7 +184,7 @@ async def estimate(body: CampaignCreate, p: CurrentPrincipal, db: DB) -> Estimat
         balance = ws.credit_balance
         if not is_demo:  # the dashboard shows this translated, from credits_max and credit_balance
             per = (await credit_svc.platform_settings(db)).credits_per_contact
-            credits_max = body.settings.max_companies * per
+            credits_max = body.settings.target_count * per  # one charge per lead delivered, never more
     if not p.user.is_superuser:  # clients see credits only; providers, costs and caps are the platform's business
         return EstimateOut(
             providers={}, estimated_requests=0, estimated_cost_usd=None, notes=[], credits_max=credits_max,
@@ -245,6 +245,9 @@ async def delete_campaign(campaign_id: uuid.UUID, p: CurrentPrincipal, db: DB) -
     from datetime import UTC
 
     c.deleted_at = datetime.now(UTC)
+    from app.services.schedules import remove_for_campaign
+
+    await remove_for_campaign(db, c)  # a deleted campaign no longer repeats
     await audit(db, p, "campaign.deleted", "campaign", c.id)
     await db.commit()
     return Message(message="Campaign deleted (businesses are kept in the leads database)")
@@ -288,13 +291,33 @@ for _name in ("start", "pause", "resume", "cancel", "retry", "duplicate"):
     )
 
 
+class MoreIn(BaseModel):
+    count: int = Field(ge=1, le=200)
+
+
+@router.post("/{campaign_id}/more", response_model=CampaignOut, dependencies=[require_role(Role.ANALYST)])
+async def get_more(campaign_id: uuid.UUID, body: MoreIn, p: CurrentPrincipal, db: DB) -> CampaignOut:
+    """"Get more": `count` more leads from a finished campaign, one credit charge per lead delivered."""
+    c = await svc.get_campaign(db, p.workspace_id, campaign_id)
+    if p.via == "telegram" and c.telegram_chat_id is None and p.telegram_account:
+        c.telegram_chat_id = p.telegram_account.chat_id
+    await svc.request_more(db, c, body.count)
+    await audit(db, p, "campaign.more", "campaign", c.id, {"count": body.count})
+    await db.commit()
+    await db.refresh(c)
+    return campaign_out(c, p.user.is_superuser)
+
+
 @router.get("/{campaign_id}/runs", response_model=list[RunOut])
 async def list_runs(campaign_id: uuid.UUID, p: CurrentPrincipal, db: DB) -> list[RunOut]:
     await svc.get_campaign(db, p.workspace_id, campaign_id)
     runs = await db.scalars(
         select(CampaignRun).where(CampaignRun.campaign_id == campaign_id).order_by(CampaignRun.run_number.desc())
     )
-    return [RunOut.model_validate(r) for r in runs]
+    out = [RunOut.model_validate(r) for r in runs]
+    if p.user.is_superuser:
+        return out
+    return [r.model_copy(update={"counters": dlv.client_stats(r.counters)}) for r in out]
 
 
 @router.get("/{campaign_id}/events/history", response_model=list[EventOut])
@@ -315,6 +338,8 @@ async def event_history(
     else:
         rows = list(await db.scalars(stmt.order_by(JobEvent.created_at.desc()).limit(limit)))
         rows.reverse()
+    if not p.user.is_superuser:
+        rows = [e for e in rows if dlv.client_event(e.data)]
     return [EventOut.model_validate(e) for e in rows]
 
 
@@ -341,6 +366,12 @@ async def stream_events(campaign_id: uuid.UUID, p: CurrentPrincipal, db: DB, req
                 if msg and msg.get("type") == "message":
                     idle = 0.0
                     data = json.loads(msg["data"])
+                    if not su:
+                        shown = dlv.client_message(data)
+                        if shown is None:
+                            continue
+                        if shown is not data:
+                            msg = {**msg, "data": json.dumps(shown, default=str, ensure_ascii=False)}
                     yield {"event": data.get("type", "event"), "data": msg["data"]}
                     if data.get("type") == "status" and data.get("status") in (
                         "completed",

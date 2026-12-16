@@ -27,3 +27,44 @@ www.{$SITE_ADDRESS} {
 		reverse_proxy frontend:3000
 	}
 }
+
+# Red Pay (/opt/redpay), container joins rasd_default as redpay-app.
+redpay.codexai.systems {
+	request_body {
+		max_size 12MB
+	}
+	header -Server
+	encode zstd gzip
+	reverse_proxy redpay-app:80
+}
+
+# John & Nada wedding (/docker/johnandnada), container joins rasd_default as johnandnada-web.
+johnandnada.codexai.systems {
+	header -Server
+	encode zstd gzip
+	reverse_proxy johnandnada-web:3000
+}
+
+www.johnandnada.codexai.systems {
+	redir https://johnandnada.codexai.systems{uri} permanent
+}
+
+# CyberLearn AI (/opt/cyberlearn), container joins rasd_default as cyberlearn-app.
+cyber.codexai.systems {
+	request_body {
+		max_size 2MB
+	}
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), geolocation=(), microphone=(self)"
+		defer
+	}
+	# The AI chat answer is a server-sent event stream: never buffer/compress it.
+	@compressible not path /app-api/ai/chat/stream
+	encode @compressible zstd gzip
+	reverse_proxy cyberlearn-app:80
+}

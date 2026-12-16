@@ -10,7 +10,8 @@ from app.core.config import get_settings
 from app.core.errors import AppError, Conflict, NotFound
 from app.models import Campaign, CampaignLead, CampaignRun, CampaignSource, JobEvent, Workspace
 from app.models.enums import ACTIVE_STATUSES, CampaignStatus, ProviderStatus, Stage
-from app.research.pipeline import DEFAULT_SETTINGS, start_new_run
+from app.research import delivery as dlv
+from app.research.pipeline import DEFAULT_SETTINGS, CampaignPipeline, start_new_run
 from app.schemas.campaign import CampaignCreate, ResearchDefaults, ResearchSettings, SourceIn
 from app.services import credits as credit_svc
 from app.services import providers as provider_svc
@@ -75,6 +76,26 @@ async def managed_setup(
     return sources, defaults.research_settings(target_count)
 
 
+def is_demo_request(data: CampaignCreate) -> bool:
+    """Same rule everywhere (create and estimate): explicit is_demo, else a demo source in the list."""
+    return data.is_demo if data.is_demo is not None else any(s.provider_key == "demo" for s in data.sources)
+
+
+async def managed_body(
+    db: AsyncSession, workspace_id: uuid.UUID, data: CampaignCreate, is_demo: bool
+) -> CampaignCreate:
+    """A client campaign as the platform runs it: every research setting comes from ResearchDefaults (only the
+    lead count is the client's), and so do the search sources. Whatever sources or settings the client sent
+    (web, bot or API) are dropped; only their own lists (an uploaded file, pasted URLs) are kept as given."""
+    target = data.settings.target_count
+    if is_demo:  # demo data stays demo data, on the platform's settings
+        settings = (await research_defaults(db)).research_settings(target)
+        return data.model_copy(update={"settings": settings})
+    own = [s for s in data.sources if s.provider_key in USER_LIST_SOURCES]
+    sources, settings = await managed_setup(db, workspace_id, target)
+    return data.model_copy(update={"sources": own or sources, "settings": settings})
+
+
 async def create_campaign(
     db: AsyncSession,
     workspace_id: uuid.UUID,
@@ -86,19 +107,15 @@ async def create_campaign(
 ) -> Campaign:
     """`managed` (everyone but platform admins): sources and research settings come from the platform's
     ResearchDefaults; the client only decides the targeting and how many leads."""
-    is_demo = data.is_demo if data.is_demo is not None else any(s.provider_key == "demo" for s in data.sources)
+    is_demo = is_demo_request(data)
     if is_demo and not get_settings().demo_mode:
         raise Conflict("Demo mode is disabled on this server")
-    if managed and not is_demo:
-        # The client's own lists (an uploaded file, pasted URLs) are their data, not a search source: kept as given.
-        own = [s for s in data.sources if s.provider_key in USER_LIST_SOURCES]
-        sources, settings = await managed_setup(db, workspace_id, data.settings.target_count)
-        sources = own or sources
-        if not sources:
+    if managed:
+        data = await managed_body(db, workspace_id, data, is_demo)
+        if not is_demo and not data.sources:
             raise AppError(
                 "Search is not available right now. Please try again later.", code="no_sources", status_code=503
             )
-        data = data.model_copy(update={"sources": sources, "settings": settings})
     sources = data.sources
     if is_demo:
         sources = [s for s in sources if s.provider_key == "demo"] or [SourceIn(provider_key="demo")]
@@ -260,6 +277,16 @@ async def retry_failures(db: AsyncSession, campaign: Campaign) -> CampaignRun:
         .where(CampaignLead.campaign_id == campaign.id, CampaignLead.processing_error.is_not(None))
         .values(processing_error=None, enriched=False, analyzed=False, scored=False)
     )
+    # Researched again from scratch, so judged again: back in the pool unless the client already has it.
+    await db.execute(
+        update(CampaignLead)
+        .where(
+            CampaignLead.campaign_id == campaign.id,
+            CampaignLead.enriched.is_(False),
+            CampaignLead.delivery != dlv.DELIVERED,
+        )
+        .values(delivery=dlv.PENDING)
+    )
     run = await start_new_run(db, campaign)
     carried = {
         k: v
@@ -281,6 +308,94 @@ async def retry_failures(db: AsyncSession, campaign: Campaign) -> CampaignRun:
         data={"t": "retry", "p": {"run": run.run_number}},
     )
     run.celery_task_id = dispatch_run(campaign.id, run.id)
+    await db.commit()
+    return run
+
+
+MORE_STATUSES = (CampaignStatus.COMPLETED, CampaignStatus.PARTIALLY_COMPLETED, CampaignStatus.CANCELLED)
+# Stages a "get more" run starts past: it serves the pool this campaign already screened first, and searches again
+# only if that runs dry (CampaignPipeline._should_expand).
+MORE_SKIPS = (Stage.DISCOVERY.value, Stage.NORMALIZATION.value, Stage.DEDUPLICATION.value)
+
+
+async def request_more(db: AsyncSession, campaign: Campaign, count: int) -> CampaignRun | None:
+    """The client asks for `count` more leads from a finished campaign: they will hold what was delivered so far
+    plus `count` (after a shortfall too, so exactly `count` more are charged). Leads already researched are
+    delivered (and charged) at once; a new run finds the rest. Returns that run, or None when nothing was left
+    to find."""
+    if campaign.status not in MORE_STATUSES:
+        raise Conflict("Only a finished campaign can get more leads")
+    await ensure_can_run(db, campaign)
+    workspace = await db.get(Workspace, campaign.workspace_id)
+    per = await dlv.credits_per_lead(db, campaign, workspace)
+    if per and workspace.credit_balance < count * per:
+        raise credit_svc.InsufficientCredits(
+            f"Your balance covers {workspace.credit_balance // per} more leads; top up to get {count}"
+        )
+    # Claim the campaign atomically: of two requests at the same moment only one gets past this line.
+    previous = CampaignStatus(campaign.status)
+    claimed = await db.execute(
+        update(Campaign)
+        .where(Campaign.id == campaign.id, Campaign.status.in_(MORE_STATUSES))
+        .values(status=CampaignStatus.QUEUED)
+        .returning(Campaign.id)
+        .execution_options(synchronize_session=False)
+    )
+    if claimed.first() is None:
+        await db.rollback()
+        raise Conflict("More leads are already being prepared for this campaign")
+    campaign.status = CampaignStatus.QUEUED
+    await db.commit()
+    try:
+        run = await _serve_more(db, campaign, count)
+    except BaseException:
+        await db.rollback()  # leads delivered before the failure stay delivered (each was committed)
+        campaign.status = previous
+        await db.commit()
+        raise
+    if run is not None:
+        run.celery_task_id = dispatch_run(campaign.id, run.id)
+        await db.commit()
+    return run
+
+
+async def _serve_more(db: AsyncSession, campaign: Campaign, count: int) -> CampaignRun | None:
+    delivered_before = await dlv.count_in(db, campaign.id, dlv.DELIVERED)
+    target = delivered_before + count
+    campaign.settings = {**(campaign.settings or {}), "target_count": target}
+    campaign.stats = {**(campaign.stats or {}), "target": target}
+    campaign.last_error = None
+    await db.commit()
+    prev = await latest_run(db, campaign.id)
+    delivered, _ = await dlv.deliver(db, campaign, count)
+    await emit(
+        db,
+        campaign_id=campaign.id,
+        run_id=prev.id if prev else None,
+        stage=campaign.stage,
+        event_type="more_requested",
+        message=f"{count} more leads requested ({delivered} delivered at once)",
+        data={"t": "more_requested", "p": {"count": count}},
+    )
+    if delivered >= count:
+        if prev is not None:
+            campaign.stats = await CampaignPipeline(db, campaign, prev).compute_stats()
+            prev.counters = campaign.stats
+        campaign.status = CampaignStatus.COMPLETED
+        campaign.completed_at = datetime.now(UTC)
+        await db.commit()
+        await publish(campaign.id, {"type": "status", "status": campaign.status})
+        return None
+    run = await start_new_run(db, campaign)
+    carried = {
+        k: v
+        for k, v in ((prev.checkpoint if prev else {}) or {}).items()
+        if k in ("discovered", "duplicates_removed", "demo_profiles", "providers_succeeded", "first_ready_sent")
+    }
+    run.checkpoint = {**carried, "more": True, "completed_stages": list(MORE_SKIPS)}
+    campaign.status = CampaignStatus.QUEUED
+    campaign.stage = Stage.CREATED.value
+    campaign.completed_at = None
     await db.commit()
     return run
 
@@ -313,12 +428,20 @@ async def duplicate_campaign(
     copy.sources = [
         CampaignSource(provider_key=s.provider_key, manual_urls=list(s.manual_urls)) for s in campaign.sources
     ]
-    if managed and not campaign.is_demo:  # today's platform settings, not the ones the original ran with
-        target = int(campaign.settings.get("target_count", 20))
-        sources, settings = await managed_setup(db, campaign.workspace_id, target)
-        if sources:
-            copy.sources = [CampaignSource(provider_key=s.provider_key, manual_urls=[]) for s in sources]
-        copy.settings = settings.model_dump()
+    if managed:  # today's platform settings, not the ones the original ran with (same rule as create)
+        target = int(campaign.settings.get("target_count") or 20)
+        if campaign.is_demo:
+            copy.settings = (await research_defaults(db)).research_settings(target).model_dump()
+        else:
+            own = [s for s in copy.sources if s.provider_key in USER_LIST_SOURCES]  # the client's own list stays
+            sources, settings = await managed_setup(db, campaign.workspace_id, target)
+            if not own and not sources:
+                raise AppError(
+                    "Search is not available right now. Please try again later.", code="no_sources", status_code=503
+                )
+            copy.sources = own or [CampaignSource(provider_key=s.provider_key, manual_urls=[]) for s in sources]
+            copy.settings = settings.model_dump()
+        copy.stats = {"target": target}
     db.add(copy)
     await db.flush()
     return copy

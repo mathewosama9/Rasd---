@@ -62,6 +62,35 @@ async def test_stuck_campaign_is_listed_and_requeued(app, platform_admin, db, di
         await admin.aclose()
 
 
+async def test_failed_count_matches_the_failed_list(app, platform_admin, db):
+    """The overview's "failed" count, the chip and the list it opens use one definition."""
+    _, ws = await make_user(db)
+
+    def camp(name: str, status: str) -> Campaign:
+        return Campaign(workspace_id=ws.id, name=name, country="EG", industry="education", status=status, is_demo=False)
+
+    fresh_failed = camp("F1", "failed")
+    fresh_partial = camp("F2", "partially_completed")
+    old_failed = camp("F3", "failed")
+    db.add_all([fresh_failed, fresh_partial, old_failed])
+    await db.commit()
+    await db.execute(
+        update(Campaign).where(Campaign.id == old_failed.id).values(updated_at=datetime.now(UTC) - timedelta(days=20))
+    )
+    await db.commit()
+
+    admin = await login(app, platform_admin[0].email)
+    try:
+        listed = (await admin.get("/api/v1/admin/campaigns/health", params={"kind": "failed", "page_size": 100})).json()
+        ids = {x["id"] for x in listed["items"]}
+        assert {str(fresh_failed.id), str(fresh_partial.id)} <= ids and str(old_failed.id) not in ids
+        summary = (await admin.get("/api/v1/admin/campaigns/health/summary")).json()
+        overview = (await admin.get("/api/v1/admin/overview")).json()
+        assert summary["failed_7d"] == listed["total"] == overview["attention"]["failed_campaigns_7d"]
+    finally:
+        await admin.aclose()
+
+
 async def test_users_and_payments_csv(app, platform_admin, db):
     other, _ = await make_user(db)
     other.full_name = "=HYPERLINK(evil)"

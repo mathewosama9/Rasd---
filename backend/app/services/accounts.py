@@ -79,7 +79,7 @@ def _render(kind: str, user: User, link: str) -> tuple[str, str, str]:
     }
     intro_key = "intro_pending" if kind == "verify" and user.approval_status == ApprovalStatus.PENDING else "intro"
     intro, outro = t[intro_key].format(**values), t["outro"].format(**values)
-    text = f"{intro}\n\n{t['action']}:\n{link}\n\n{outro}\n\nرصد · Rasd"
+    text = f"{intro}\n\n{t['action']}:\n{link}\n\n{outro}\n\nرصد · رادار العملاء"
     body = email_layout(lang, intro, action=t["action"], link=link, outro=outro)
     return t["subject"], text, body
 

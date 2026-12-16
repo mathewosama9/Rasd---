@@ -91,7 +91,7 @@ export function ResearchDefaultsEditor({ value, onChange }: { value: ResearchDef
               ["concurrency", t.wizard.concurrency],
               ["companies_per_target", r.companiesPerTarget],
               ["max_pages_per_site", t.wizard.maxPages],
-              ["min_score", t.wizard.minScore],
+              ["min_score", r.qualityBar],
               ["max_budget_usd", r.budget],
             ] as const
           ).map(([k, label]) => (

@@ -1,12 +1,13 @@
 """Client campaigns run on the platform admin's research settings; credit packages are bought with PayPal."""
 
+import random
 import uuid
 from decimal import Decimal
 
 import pytest
 from sqlalchemy import select
 
-from app.models import Campaign, CreditPackage, TopUpRequest, Workspace
+from app.models import Campaign, CampaignSource, CreditPackage, TopUpRequest, Workspace
 from app.models.enums import ProviderStatus
 from app.services import credits as credit_svc
 from app.services import paypal
@@ -58,6 +59,7 @@ async def test_stored_settings_follow_the_admin(client, db, defaults, monkeypatc
     campaign = await db.get(Campaign, uuid.UUID(r.json()["id"]))
     await db.refresh(campaign)
     s = campaign.settings
+    # 10 leads, 3 businesses screened for each.
     assert (s["concurrency"], s["ai_analysis"], s["max_companies"], s["max_budget_usd"]) == (2, False, 30, 9.0)
     assert s["max_runtime_minutes"] is None  # runs until done
 
@@ -74,16 +76,151 @@ async def test_estimate_hides_providers_and_costs_from_clients(client, defaults,
     assert e["notes"] == [] and e["providers"] == {} and e["estimated_cost_usd"] is None
 
 
-async def test_admin_edits_research_defaults(app, platform_admin, defaults):
+# Every research setting a client could try to send, set away from the admin's values.
+CLIENT_OVERRIDES = {"target_count": 10, "max_companies": 1000, "max_pages_per_site": 15, "enrichment": False,
+                    "ai_analysis": True, "email_verification": True, "min_score": 0, "max_budget_usd": 1000,
+                    "max_runtime_minutes": 1, "concurrency": 10, "exclude_duplicates": True,
+                    "companies_per_target": 5}
+
+
+def _admin_settings(target: int) -> dict:
+    """What the `defaults` fixture's admin settings give for `target` leads."""
+    return {"target_count": target, "max_companies": target * 3, "max_pages_per_site": 8,
+            "enrichment": True, "ai_analysis": False, "email_verification": False, "min_score": 50,
+            "max_budget_usd": 9.0, "max_runtime_minutes": None, "concurrency": 2, "exclude_duplicates": False,
+            "companies_per_target": 3}
+
+
+async def test_no_client_research_setting_or_source_survives(app, client, db, defaults, monkeypatch):
+    """Web and bot alike: the sources and every settings field come from the admin; only the count is the client's."""
+    from tests.test_telegram_api import bot_client, link
+
+    _connected(monkeypatch)
+    tg_id = random.randint(10**9, 2 * 10**9)  # the test database outlives a run: never reuse a chat id
+    await link(app, client, tg_id)
+    bot = await bot_client(app, tg_id)
+    body = {**CAMPAIGN, "sources": [{"provider_key": "hunter"}, {"provider_key": "google_maps"}],
+            "settings": CLIENT_OVERRIDES}
+    for c in (client, bot):
+        r = await c.post("/api/v1/campaigns", json=body)
+        assert r.status_code == 201, r.text
+        campaign = await db.get(Campaign, uuid.UUID(r.json()["id"]))
+        await db.refresh(campaign, attribute_names=["settings", "sources"])
+        assert sorted(s.provider_key for s in campaign.sources) == ["brave", "osm"]
+        assert {k: campaign.settings[k] for k in CLIENT_OVERRIDES} == _admin_settings(10)
+    await bot.aclose()
+
+
+async def test_client_edit_cannot_change_sources_or_settings(client, db, defaults, monkeypatch):
+    _connected(monkeypatch)
+    cid = (await client.post("/api/v1/campaigns", json=CAMPAIGN)).json()["id"]
+    r = await client.patch(f"/api/v1/campaigns/{cid}", json={
+        "sources": [{"provider_key": "hunter"}], "settings": {**CLIENT_OVERRIDES, "target_count": 7}})
+    assert r.status_code == 200, r.text
+    campaign = await db.get(Campaign, uuid.UUID(cid))
+    await db.refresh(campaign, attribute_names=["settings", "sources"])
+    assert sorted(s.provider_key for s in campaign.sources) == ["brave", "osm"]
+    assert {k: campaign.settings[k] for k in CLIENT_OVERRIDES} == _admin_settings(7)
+
+
+async def test_client_own_list_is_kept_on_admin_settings(client, db, defaults, monkeypatch):
+    _connected(monkeypatch)
+    body = {**CAMPAIGN, "sources": [{"provider_key": "manual", "manual_urls": ["https://example.com"]},
+                                    {"provider_key": "hunter"}], "settings": CLIENT_OVERRIDES}
+    r = await client.post("/api/v1/campaigns", json=body)
+    assert r.status_code == 201, r.text
+    campaign = await db.get(Campaign, uuid.UUID(r.json()["id"]))
+    await db.refresh(campaign, attribute_names=["settings", "sources"])
+    assert [(s.provider_key, s.manual_urls) for s in campaign.sources] == [("manual", ["https://example.com"])]
+    assert campaign.settings["concurrency"] == 2 and campaign.settings["ai_analysis"] is False
+
+
+async def test_client_estimate_uses_the_admin_settings(app, db, defaults, monkeypatch):
+    _connected(monkeypatch)
+    user, _ = await make_user(db, billing_exempt=False)
+    c = await login(app, user.email)
+    e = (await c.post("/api/v1/campaigns/estimate", json={**CAMPAIGN, "settings": CLIENT_OVERRIDES})).json()
+    per = (await credit_svc.platform_settings(db)).credits_per_contact
+    assert e["credits_max"] == 10 * per  # one charge per lead delivered: never the screening size or margin
+    await c.aclose()
+
+
+async def _legacy_campaign(db, workspace_id, user_id, sources, **kw) -> Campaign:
+    """A campaign stored with client-chosen sources and settings (as the bot could send before the guard)."""
+    c = Campaign(workspace_id=workspace_id, created_by=user_id, name="Old", country="SA", industry="dental_clinics",
+                 settings={**CLIENT_OVERRIDES, "target_count": 12}, stats={}, **kw)
+    c.sources = [CampaignSource(provider_key=k, manual_urls=urls) for k, urls in sources]
+    db.add(c)
+    await db.commit()
+    return c
+
+
+async def test_client_duplicate_follows_the_admin(client, db, owner, defaults, monkeypatch):
+    _connected(monkeypatch)
+    old = await _legacy_campaign(db, owner[1].id, owner[0].id, [("hunter", [])])
+    r = await client.post(f"/api/v1/campaigns/{old.id}/duplicate")
+    assert r.status_code == 201, r.text
+    copy = await db.get(Campaign, uuid.UUID(r.json()["id"]))
+    await db.refresh(copy, attribute_names=["settings", "sources", "stats"])
+    assert sorted(s.provider_key for s in copy.sources) == ["brave", "osm"]
+    assert {k: copy.settings[k] for k in CLIENT_OVERRIDES} == _admin_settings(12)
+    assert copy.stats == {"target": 12}
+
+
+async def test_client_duplicate_keeps_their_own_list(client, db, owner, defaults, monkeypatch):
+    _connected(monkeypatch)
+    old = await _legacy_campaign(db, owner[1].id, owner[0].id, [("manual", ["https://example.com"])])
+    copy_id = (await client.post(f"/api/v1/campaigns/{old.id}/duplicate")).json()["id"]
+    copy = await db.get(Campaign, uuid.UUID(copy_id))
+    await db.refresh(copy, attribute_names=["settings", "sources"])
+    assert [(s.provider_key, s.manual_urls) for s in copy.sources] == [("manual", ["https://example.com"])]
+    assert copy.settings["concurrency"] == 2
+
+
+async def test_client_duplicate_without_connected_sources_keeps_nothing_of_theirs(client, db, owner, defaults,
+                                                                                monkeypatch):
+    """With no admin source connected, the old client pick (hunter) must not be reused: clear error instead."""
+    _connected(monkeypatch, keys=())
+    old = await _legacy_campaign(db, owner[1].id, owner[0].id, [("hunter", [])])
+    r = await client.post(f"/api/v1/campaigns/{old.id}/duplicate")
+    assert r.status_code == 503 and r.json()["error"]["code"] == "no_sources"
+
+
+async def test_client_estimate_treats_a_demo_source_like_create(app, db, defaults, monkeypatch):
+    """Create makes a demo (free) campaign from a demo source; the estimate must not quote real credits for it."""
+    _connected(monkeypatch)
+    user, _ = await make_user(db, billing_exempt=False)
+    c = await login(app, user.email)
+    e = (await c.post("/api/v1/campaigns/estimate",
+                      json={**CAMPAIGN, "sources": [{"provider_key": "demo"}]})).json()
+    assert e["credits_max"] == 0
+    await c.aclose()
+
+
+async def test_admin_edits_research_defaults(app, db, platform_admin, defaults, monkeypatch):
+    """The admin's edit is saved, rejects fixtures, is admin-only, and is what the next client campaign runs on."""
+    _connected(monkeypatch)
+    user, _ = await make_user(db)
+    customer = await login(app, user.email)
     c = await login(app, platform_admin[0].email)
     s = (await c.get("/api/v1/admin/settings")).json()
     assert s["research_defaults"]["concurrency"] == 2
-    s["research_defaults"] = {**s["research_defaults"], "sources": ["osm"], "max_runtime_minutes": None}
+    s["research_defaults"] = {**s["research_defaults"], "sources": ["osm"], "concurrency": 4,
+                              "max_runtime_minutes": None}
     r = await c.put("/api/v1/admin/settings", json=s)
     assert r.status_code == 200 and r.json()["research_defaults"]["sources"] == ["osm"]
+    assert (await c.get("/api/v1/admin/settings")).json()["research_defaults"]["concurrency"] == 4
+    # A customer's campaign now runs on exactly the edited values.
+    cid = (await customer.post("/api/v1/campaigns", json={**CAMPAIGN, "settings": CLIENT_OVERRIDES})).json()["id"]
+    campaign = await db.get(Campaign, uuid.UUID(cid))
+    await db.refresh(campaign, attribute_names=["settings", "sources"])
+    assert [x.provider_key for x in campaign.sources] == ["osm"] and campaign.settings["concurrency"] == 4
+    # Only platform admins may change them.
+    assert (await customer.put("/api/v1/admin/settings", json=s)).status_code == 403
     s["research_defaults"]["sources"] = ["demo"]  # fixtures are not a search source
     assert (await c.put("/api/v1/admin/settings", json=s)).status_code == 422
     await c.aclose()
+    await customer.aclose()
 
 
 # ---------------------------------------------------------------- PayPal

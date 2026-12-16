@@ -40,6 +40,8 @@ class PlatformSettings(Timestamps, Base):
     # New self-signups wait for the admin's approval before their trial starts. Off: only signups that look like a
     # second account of someone already registered wait (services/signup_review.py).
     signup_review: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    # Emails a workspace may send to its leads per day from its own mailbox (services/outreach_mail.py).
+    outreach_daily_limit: Mapped[int] = mapped_column(Integer, default=50, server_default="50")
 
 
 class CreditPackage(UUIDPk, Timestamps, Base):

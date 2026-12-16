@@ -19,6 +19,7 @@ class ResearchSettings(BaseModel):
     max_runtime_minutes: int | None = Field(default=None, ge=1, le=1440)  # None: run until done
     concurrency: int = Field(default=4, ge=1, le=10)
     exclude_duplicates: bool = False
+    companies_per_target: int = Field(default=2, ge=1, le=5)  # businesses screened per lead asked for
 
     @field_validator("max_companies")
     @classmethod
@@ -42,16 +43,20 @@ class ResearchDefaults(BaseModel):
     email_verification: bool = False
     exclude_duplicates: bool = False
     max_pages_per_site: int = Field(default=8, ge=1, le=15)
+    # The quality bar: a researched lead at or above it is delivered at once; the rest wait in reserve and only
+    # fill a shortfall at the end of the run, best score first.
     min_score: float = Field(default=50, ge=0, le=100)
     companies_per_target: int = Field(default=2, ge=1, le=5)  # businesses screened per lead asked for
     max_budget_usd: float = Field(default=5.0, ge=0, le=1000)  # internal safety cap per campaign
     max_runtime_minutes: int | None = Field(default=None, ge=1, le=1440)  # None: run until done
 
     def research_settings(self, target_count: int) -> "ResearchSettings":
+        from app.research.delivery import screening_size
+
         return ResearchSettings(
             target_count=target_count,
-            max_companies=min(target_count * self.companies_per_target, 1000),
-            **self.model_dump(exclude={"sources", "companies_per_target"}),
+            max_companies=screening_size(target_count, self.companies_per_target),
+            **self.model_dump(exclude={"sources"}),
         )
 
 
@@ -119,6 +124,7 @@ class CampaignOut(ORM):
     stage: str
     origin: str
     is_demo: bool
+    schedule_id: uuid.UUID | None = None  # set on the cycles of a recurring search
     country: str
     city: str | None
     region: str | None

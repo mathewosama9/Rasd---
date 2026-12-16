@@ -31,6 +31,52 @@ TEXT: dict[str, dict[str, tuple[str, str]]] = {
             "عملاء جاهزون للتواصل الآن: {ready}. البحث مستمر والمزيد في الطريق.",
         ),
     },
+    "webhook_disabled": {
+        "en": (
+            "Integration paused: {host}",
+            "Your integration at {host} kept failing, so we stopped sending events to it. Check the URL, then turn"
+            " it back on in Settings → Integrations.",
+        ),
+        "ar": (
+            "تم إيقاف التكامل: {host}",
+            "تكرر فشل الإرسال إلى {host}، فأوقفنا إرسال الأحداث إليه."
+            " تحقق من الرابط، ثم أعد تفعيله من الإعدادات ← التكاملات.",
+        ),
+    },
+    "schedule_cycle_done": {
+        "en": (
+            "New clients this cycle: {name}",
+            "Your repeating search found {new} new clients this time, for {credits} credits. Clients you already had"
+            " are skipped and never charged again.",
+        ),
+        "ar": (
+            "عملاء جدد في هذه الدورة: {name}",
+            "وجد بحثك المتكرر هذه المرة {new} من العملاء الجدد، بتكلفة {credits} رصيد."
+            " أما العملاء الموجودون لديك من قبل فيُتخطَّون ولا تُخصم أرصدتهم مرة أخرى.",
+        ),
+    },
+    "schedule_paused": {
+        "en": (
+            "Repeating search paused: {name}",
+            "The next cycle did not start because your credits ran out or your free trial ended. Top up, then press"
+            " Reactivate on the search to continue.",
+        ),
+        "ar": (
+            "توقف البحث المتكرر مؤقتًا: {name}",
+            "لم تبدأ الدورة التالية لأن رصيدك نفد أو انتهت تجربتك المجانية."
+            " اشحن رصيدك، ثم اضغط «أعِد التفعيل» في صفحة البحث للمتابعة.",
+        ),
+    },
+    "follow_up_due": {
+        "en": (
+            "Follow-ups due today: {count}",
+            "{count} leads are waiting for your follow-up. Open them to send the next message.",
+        ),
+        "ar": (
+            "متابعات مستحقة اليوم: {count}",
+            "عملاء ينتظرون متابعتك: {count}. افتحهم لإرسال الرسالة التالية.",
+        ),
+    },
     "campaign_failed": {
         "en": (
             "Search could not finish: {name}",
@@ -238,12 +284,19 @@ def email_layout(
     outro: str | None = None,
     footer: str | None = None,
 ) -> str:
-    """The Rasd email: one card, brand colours, right-to-left in Arabic. Every argument is plain text."""
+    """The Rasd email: one card, brand colours, right-to-left in Arabic. Every argument is plain text.
+
+    Colours follow Rasd-Brand-Kit/02_Colors: Sand page, Aubergine text, Ember button with Aubergine text (AA),
+    and the official «رصد · رادار العملاء» lockup as a PNG so it renders without fonts.
+    """
     direction = "rtl" if lang == "ar" else "ltr"
+    logo = html.escape(absolute("/brand/rasd-email-logo.png"))
     parts = [
-        f'<!doctype html>\n<html lang="{lang}" dir="{direction}"><body style="margin:0;background:#f7f7f2;'
+        f'<!doctype html>\n<html lang="{lang}" dir="{direction}"><body style="margin:0;background:#f6f1ea;'
         'font-family:Arial,sans-serif">',
-        '<div style="max-width:520px;margin:24px auto;background:#fff;border-radius:12px;padding:28px;color:#071a17">',
+        '<div style="max-width:520px;margin:24px auto;background:#fff;border-radius:12px;padding:28px;color:#1a0b2e">',
+        f'<p style="margin:0 0 20px"><img src="{logo}" alt="رصد · رادار العملاء" width="110" height="57"'
+        ' style="display:block;border:0;height:57px;width:110px"></p>',
     ]
     if heading:
         parts.append(f'<h1 style="font-size:18px;margin:0 0 14px">{html.escape(heading)}</h1>')
@@ -255,16 +308,16 @@ def email_layout(
     parts.append(paragraphs)
     if action and link:
         parts.append(
-            f'<p style="margin:28px 0"><a href="{html.escape(link)}" style="background:#071a17;color:#c8f169;'
+            f'<p style="margin:28px 0"><a href="{html.escape(link)}" style="background:#f04a1d;color:#1a0b2e;'
             f'padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:bold">{html.escape(action)}</a></p>'
         )
     if outro:
-        parts.append(f'<p style="font-size:13px;line-height:1.6;color:#4b5f58">{html.escape(outro)}</p>')
+        parts.append(f'<p style="font-size:13px;line-height:1.6;color:#5a4d6e">{html.escape(outro)}</p>')
     if link and action:
-        parts.append(f'<p style="font-size:12px;color:#6f8a82;word-break:break-all">{html.escape(link)}</p>')
-    parts.append('<p style="font-size:12px;color:#6f8a82">رصد · Rasd</p>')
+        parts.append(f'<p style="font-size:12px;color:#6b5c8a;word-break:break-all">{html.escape(link)}</p>')
+    parts.append('<p style="font-size:12px;color:#6b5c8a">رصد · رادار العملاء</p>')
     if footer:
-        parts.append(f'<p style="font-size:11px;color:#8aa39b;line-height:1.6">{footer}</p>')
+        parts.append(f'<p style="font-size:11px;color:#8a7fa3;line-height:1.6">{footer}</p>')
     parts.append("</div></body></html>")
     return "\n".join(parts)
 
@@ -277,17 +330,17 @@ def render_email(
     url = absolute(link)
     settings_url = absolute("/app/settings?tab=notifications")
     footer_html = (
-        f'{html.escape(FOOTER[lang])} <a href="{html.escape(settings_url)}" style="color:#6f8a82">'
+        f'{html.escape(FOOTER[lang])} <a href="{html.escape(settings_url)}" style="color:#6b5c8a">'
         f"{html.escape(SETTINGS[lang])}</a>"
     )
     footer_text = f"{FOOTER[lang]} {SETTINGS[lang]}: {settings_url}"
     if unsubscribe_url:
         footer_html += (
-            f' · <a href="{html.escape(unsubscribe_url)}" style="color:#6f8a82">{html.escape(UNSUBSCRIBE[lang])}</a>'
+            f' · <a href="{html.escape(unsubscribe_url)}" style="color:#6b5c8a">{html.escape(UNSUBSCRIBE[lang])}</a>'
         )
         footer_text += f"\n{UNSUBSCRIBE[lang]}: {unsubscribe_url}"
     page = email_layout(lang, body, heading=title, action=ACTION[lang], link=url, footer=footer_html)
-    text = f"{title}\n\n{body}\n\n{ACTION[lang]}:\n{url}\n\nرصد · Rasd\n\n{footer_text}"
+    text = f"{title}\n\n{body}\n\n{ACTION[lang]}:\n{url}\n\nرصد · رادار العملاء\n\n{footer_text}"
     return title, text, page
 
 

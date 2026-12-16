@@ -6,6 +6,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { useConfirm } from "@/components/ui/confirm";
 import { Badge, Card, CardContent, Dialog, Field, Input, Select, Switch, Textarea } from "@/components/ui/primitives";
 import { EmptyState, ErrorState, LoadingState, Spinner } from "@/components/ui/states";
 import { useI18n } from "@/i18n/provider";
@@ -162,6 +163,7 @@ function Editor({ initial, id, onClose }: { initial: Draft; id: string | null; o
 
 export function TestimonialsAdmin() {
   const { t, locale } = useI18n();
+  const confirm = useConfirm();
   const r = t.admin.reviews;
   const qc = useQueryClient();
   const [editing, setEditing] = useState<{ id: string | null; draft: Draft } | null>(null);
@@ -261,7 +263,7 @@ export function TestimonialsAdmin() {
                       variant="ghost"
                       className="ms-auto text-destructive"
                       disabled={remove.isPending}
-                      onClick={() => window.confirm(r.deleteConfirm) && remove.mutate(x.id)}
+                      onClick={async () => (await confirm({ description: r.deleteConfirm, destructive: true })) && remove.mutate(x.id)}
                     >
                       <Trash2 /> {r.delete}
                     </Button>

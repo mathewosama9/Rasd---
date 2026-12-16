@@ -7,6 +7,7 @@ import { toast } from "sonner";
 
 import { PageHeader } from "@/components/layout/app-shell";
 import { Button } from "@/components/ui/button";
+import { useConfirm } from "@/components/ui/confirm";
 import { Badge, Card, CardContent, Input, Select, Table, Td, Th } from "@/components/ui/primitives";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/states";
 import { useI18n } from "@/i18n/provider";
@@ -23,6 +24,7 @@ interface Entry {
 
 export function SuppressionPage() {
   const { t, locale, label } = useI18n();
+  const confirm = useConfirm();
   const qc = useQueryClient();
   const { data, isLoading, error, refetch } = useQuery({ queryKey: ["suppression"], queryFn: () => api<Entry[]>("/suppression") });
   const [form, setForm] = useState({ kind: "domain", value: "", reason: "" });
@@ -62,7 +64,7 @@ export function SuppressionPage() {
                   <Td className="font-mono text-xs" dir="ltr">{e.value}</Td>
                   <Td className="text-xs">{e.reason ?? "—"}</Td>
                   <Td className="text-xs text-muted-foreground">{formatDate(e.created_at, locale)}</Td>
-                  <Td className="text-end"><Button size="icon" variant="ghost" aria-label={t.common.delete} onClick={() => window.confirm(`${t.common.delete}?`) && remove.mutate(e.id)}><Trash2 /></Button></Td>
+                  <Td className="text-end"><Button size="icon" variant="ghost" aria-label={t.common.delete} onClick={async () => (await confirm({ description: t.confirm.deleteEntry, destructive: true })) && remove.mutate(e.id)}><Trash2 /></Button></Td>
                 </tr>
               ))}
             </tbody>

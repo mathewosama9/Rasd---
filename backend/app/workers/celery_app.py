@@ -26,6 +26,8 @@ celery_app.conf.update(
         # A worker of their own: the research worker can be busy with one long run for an hour.
         "app.workers.tasks.deliver_notifications": {"queue": "notify"},
         "app.workers.tasks.notification_daily_checks": {"queue": "notify"},
+        "app.workers.tasks.deliver_webhooks": {"queue": "notify"},
+        "app.workers.tasks.run_due_schedules": {"queue": "notify"},  # quick; must not wait behind a long run
     },
     broker_transport_options={"visibility_timeout": 60 * 60 * 2},
     beat_schedule={
@@ -35,6 +37,16 @@ celery_app.conf.update(
             "task": "app.workers.tasks.deliver_notifications",
             "schedule": 20.0,
             "options": {"expires": 19},  # a backlog of ticks is pointless: the next one picks up everything due
+        },
+        "deliver-webhooks": {  # the customers' integrations (services/webhooks.py)
+            "task": "app.workers.tasks.deliver_webhooks",
+            "schedule": 30.0,
+            "options": {"expires": 29},
+        },
+        "run-due-schedules": {  # recurring campaigns (services/schedules.py)
+            "task": "app.workers.tasks.run_due_schedules",
+            "schedule": 900.0,
+            "options": {"expires": 899},
         },
         "notification-daily-checks": {  # 08:00 Cairo: trial reminders and the admin summary arrive in the morning
             "task": "app.workers.tasks.notification_daily_checks",

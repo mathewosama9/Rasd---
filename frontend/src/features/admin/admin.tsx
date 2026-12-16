@@ -29,6 +29,7 @@ import { toast } from "sonner";
 
 import { PageHeader } from "@/components/layout/app-shell";
 import { Button } from "@/components/ui/button";
+import { useConfirm } from "@/components/ui/confirm";
 import {
   Badge,
   Card,
@@ -44,6 +45,7 @@ import {
 } from "@/components/ui/primitives";
 import { EmptyState, ErrorState, LoadingState, Spinner } from "@/components/ui/states";
 import { useMe } from "@/hooks/queries";
+import { useUrlParam } from "@/hooks/use-url-param";
 import { useI18n } from "@/i18n/provider";
 import { api, API_BASE } from "@/lib/api";
 import { cn, formatDate, formatNumber, formatPrice } from "@/lib/utils";
@@ -88,6 +90,7 @@ interface PlatformSettings {
   payment_instructions_ar: string;
   payment_instructions_en: string;
   signup_review: boolean;
+  outreach_daily_limit: number;
   research_defaults: ResearchDefaults;
 }
 interface ContactRequest {
@@ -106,55 +109,82 @@ interface ContactRequest {
 const STATUS_TONE: Record<TopUpStatus, "yellow" | "green" | "red"> = { pending: "yellow", approved: "green", rejected: "red" };
 const onError = (e: Error) => toast.error(e.message);
 
-const TABS: { key: AdminTab; icon: React.ComponentType<{ className?: string }> }[] = [
-  { key: "overview", icon: LayoutDashboard },
-  { key: "users", icon: Users },
-  { key: "topups", icon: Wallet },
-  { key: "jobs", icon: Radar },
-  { key: "workspaces", icon: Building2 },
-  { key: "packages", icon: Package },
-  { key: "contacts", icon: Inbox },
-  { key: "testimonials", icon: MessageSquareQuote },
-  { key: "providers", icon: KeyRound },
-  { key: "usage", icon: BarChart3 },
-  { key: "payments", icon: CreditCard },
-  { key: "notifications", icon: Bell },
-  { key: "activity", icon: Activity },
-  { key: "settings", icon: Settings2 },
+type AdminGroup = "customers" | "money" | "ops" | "content" | "platform";
+
+/** The admin sections, grouped by the job at hand so 14 entries read as 5 short lists. */
+const GROUPS: { group: AdminGroup | null; tabs: { key: AdminTab; icon: React.ComponentType<{ className?: string }> }[] }[] = [
+  { group: null, tabs: [{ key: "overview", icon: LayoutDashboard }] },
+  { group: "customers", tabs: [{ key: "users", icon: Users }, { key: "workspaces", icon: Building2 }] },
+  {
+    group: "money",
+    tabs: [
+      { key: "topups", icon: Wallet },
+      { key: "packages", icon: Package },
+      { key: "usage", icon: BarChart3 },
+      { key: "payments", icon: CreditCard },
+    ],
+  },
+  {
+    group: "ops",
+    tabs: [
+      { key: "jobs", icon: Radar },
+      { key: "activity", icon: Activity },
+      { key: "notifications", icon: Bell },
+    ],
+  },
+  { group: "content", tabs: [{ key: "testimonials", icon: MessageSquareQuote }, { key: "contacts", icon: Inbox }] },
+  { group: "platform", tabs: [{ key: "providers", icon: KeyRound }, { key: "settings", icon: Settings2 }] },
 ];
+const TAB_KEYS: readonly AdminTab[] = GROUPS.flatMap((g) => g.tabs.map((x) => x.key));
+// Sub-state of one section (the user dialog, the jobs filter, …) is dropped when another section opens.
+const TAB_RESET = ["user", "kind"] as const;
 
 export function AdminPage() {
   const { t } = useI18n();
   const { data: me } = useMe();
-  // A tab can be linked directly, e.g. /app/admin?tab=payments
-  const [tab, setTab] = useState<AdminTab>(() => {
-    const wanted = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("tab");
-    return TABS.some((x) => x.key === wanted) ? (wanted as AdminTab) : "overview";
-  });
+  // The section is in the URL (/app/admin?tab=payments): refresh, Back and shared links keep it.
+  const [tab, setTab] = useUrlParam<AdminTab>("tab", TAB_KEYS, "overview", TAB_RESET);
+  const go = (next: AdminTab, sub?: string) => {
+    setTab(next);
+    if (sub) {
+      const url = new URL(window.location.href);
+      url.searchParams.set("kind", sub);
+      window.history.replaceState(null, "", url.pathname + url.search);
+    }
+  };
   if (!me) return <LoadingState rows={4} />;
   if (!me.user.is_superuser) return <EmptyState title={t.admin.forbidden} />;
   return (
     <div>
       <PageHeader title={t.admin.title} subtitle={t.admin.subtitle} />
       <div className="grid gap-6 lg:grid-cols-[13rem_1fr]">
-        <nav aria-label={t.admin.title} className="-mx-4 flex gap-1 overflow-x-auto px-4 pb-1 lg:mx-0 lg:flex-col lg:overflow-visible lg:px-0">
-          {TABS.map(({ key, icon: Icon }) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setTab(key)}
-              aria-current={tab === key ? "page" : undefined}
-              className={cn(
-                "flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2 text-start text-sm transition-colors",
-                tab === key ? "bg-ink-900 font-medium text-paper dark:bg-paper dark:text-ink-900" : "text-muted-foreground hover:bg-muted hover:text-foreground",
-              )}
-            >
-              <Icon className="size-4" /> {t.admin.tabs[key]}
-            </button>
+        <nav aria-label={t.admin.title} className="-mx-4 flex gap-1 overflow-x-auto px-4 pb-1 lg:mx-0 lg:flex-col lg:gap-4 lg:overflow-visible lg:px-0">
+          {GROUPS.map(({ group, tabs }) => (
+            <div key={group ?? "top"} className="flex shrink-0 gap-1 lg:flex-col">
+              {group ? (
+                <p className="hidden px-3 pb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground/80 lg:block">
+                  {t.admin.groups[group]}
+                </p>
+              ) : null}
+              {tabs.map(({ key, icon: Icon }) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setTab(key)}
+                  aria-current={tab === key ? "page" : undefined}
+                  className={cn(
+                    "flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2 text-start text-sm transition-colors",
+                    tab === key ? "bg-ink-900 font-medium text-paper dark:bg-paper dark:text-ink-900" : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                  )}
+                >
+                  <Icon className="size-4" /> {t.admin.tabs[key]}
+                </button>
+              ))}
+            </div>
           ))}
         </nav>
         <div className="min-w-0">
-          {tab === "overview" ? <AdminOverviewTab go={setTab} /> : null}
+          {tab === "overview" ? <AdminOverviewTab go={go} /> : null}
           {tab === "users" ? <UsersAdmin /> : null}
           {tab === "topups" ? <TopUps /> : null}
           {tab === "jobs" ? <JobsAdmin /> : null}
@@ -176,15 +206,21 @@ export function AdminPage() {
 
 /* ---------------------------------------------------------------- top-ups */
 
+const TOPUP_PAGE = 50;
+
 function TopUps() {
   const { t, locale, label } = useI18n();
+  const confirm = useConfirm();
   const qc = useQueryClient();
   const [status, setStatus] = useState<TopUpStatus | "">("pending");
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
   const [rejecting, setRejecting] = useState<AdminTopUp | null>(null);
   const [reason, setReason] = useState("");
   const q = useQuery({
-    queryKey: ["admin-topups", status],
-    queryFn: () => api<AdminTopUp[]>("/admin/topups", { query: { status: status || undefined } }),
+    queryKey: ["admin-topups", status, search, page],
+    queryFn: () =>
+      api<AdminTopUp[]>("/admin/topups", { query: { status: status || undefined, q: search.trim() || undefined, page, page_size: TOPUP_PAGE } }),
   });
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["admin-topups"] });
@@ -214,10 +250,18 @@ function TopUps() {
       <CardContent className="space-y-4 p-4">
         <div className="flex flex-wrap gap-2">
           {(["pending", "approved", "rejected", ""] as const).map((s) => (
-            <Button key={s || "all"} size="sm" variant={status === s ? "default" : "outline"} onClick={() => setStatus(s)}>
+            <Button key={s || "all"} size="sm" variant={status === s ? "default" : "outline"} onClick={() => { setStatus(s); setPage(1); }}>
               {s ? label(s) : t.admin.all}
             </Button>
           ))}
+          <Input
+            type="search"
+            aria-label={t.admin.searchTopups}
+            placeholder={t.admin.searchTopups}
+            className="h-9 w-full sm:w-64"
+            value={search}
+            onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+          />
           <div className="ms-auto">
             <CsvButton path="/admin/exports/payments.csv" query={{ status: status || undefined }} />
           </div>
@@ -278,7 +322,7 @@ function TopUps() {
                       {/* PayPal checkouts settle themselves; only manual transfers are reviewed by hand. */}
                       {r.status === "pending" && r.method !== "paypal" ? (
                         <div className="flex gap-1.5">
-                          <Button size="sm" disabled={approve.isPending} onClick={() => approve.mutate(r.id)}>
+                          <Button size="sm" disabled={approve.isPending} onClick={async () => (await confirm({ description: t.confirm.approveTopup.replace("{n}", formatNumber(r.credits, locale)).replace("{ws}", r.workspace_name), confirmLabel: t.admin.approve })) && approve.mutate(r.id)}>
                             <Check /> {t.admin.approve}
                           </Button>
                           <Button size="sm" variant="outline" onClick={() => setRejecting(r)}>
@@ -293,6 +337,13 @@ function TopUps() {
             </Table>
           </div>
         )}
+        {page > 1 || (q.data?.length ?? 0) >= TOPUP_PAGE ? (
+          <div className="flex items-center justify-end gap-2 text-xs text-muted-foreground">
+            <Button size="sm" variant="outline" disabled={page <= 1} onClick={() => setPage(page - 1)}>{t.common.back}</Button>
+            <span className="tabular-nums">{page}</span>
+            <Button size="sm" variant="outline" disabled={(q.data?.length ?? 0) < TOPUP_PAGE} onClick={() => setPage(page + 1)}>{t.common.next}</Button>
+          </div>
+        ) : null}
       </CardContent>
       <Dialog
         open={rejecting !== null}
@@ -317,6 +368,7 @@ function TopUps() {
 
 function Workspaces() {
   const { t, locale } = useI18n();
+  const confirm = useConfirm();
   const qc = useQueryClient();
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
@@ -416,7 +468,10 @@ function Workspaces() {
                         <Button
                           size="sm"
                           variant="ghost"
-                          onClick={() => patch.mutate({ id: w.id, body: { billing_exempt: !w.billing_exempt } })}
+                          onClick={async () =>
+                            (await confirm((w.billing_exempt ? t.confirm.meter : t.confirm.exempt).replace("{ws}", w.name))) &&
+                            patch.mutate({ id: w.id, body: { billing_exempt: !w.billing_exempt } })
+                          }
                         >
                           {w.billing_exempt ? t.admin.meter : t.admin.exemptAction}
                         </Button>
@@ -424,7 +479,10 @@ function Workspaces() {
                           size="sm"
                           variant="ghost"
                           title={t.admin.showcaseHint}
-                          onClick={() => patch.mutate({ id: w.id, body: { showcase: !w.is_showcase } })}
+                          onClick={async () =>
+                            (w.is_showcase || (await confirm({ description: t.confirm.sitePreview.replace("{ws}", w.name), destructive: true }))) &&
+                            patch.mutate({ id: w.id, body: { showcase: !w.is_showcase } })
+                          }
                         >
                           {w.is_showcase ? t.admin.unsetShowcase : t.admin.setShowcase}
                         </Button>
@@ -432,8 +490,8 @@ function Workspaces() {
                           size="sm"
                           variant="ghost"
                           className={w.suspended_at ? undefined : "text-destructive"}
-                          onClick={() => {
-                            if (w.suspended_at || window.confirm(t.admin.suspendConfirm.replace("{ws}", w.name))) {
+                          onClick={async () => {
+                            if (w.suspended_at || (await confirm({ description: t.admin.suspendConfirm.replace("{ws}", w.name), destructive: true }))) {
                               patch.mutate({ id: w.id, body: { suspended: !w.suspended_at } });
                             }
                           }}
@@ -485,6 +543,7 @@ type PackageDraft = typeof EMPTY_PACKAGE;
 
 function Packages() {
   const { t, locale } = useI18n();
+  const confirm = useConfirm();
   const qc = useQueryClient();
   const [editing, setEditing] = useState<{ id: string | null; draft: PackageDraft } | null>(null);
   const q = useQuery({ queryKey: ["admin-packages"], queryFn: () => api<AdminPackage[]>("/admin/packages") });
@@ -557,7 +616,7 @@ function Packages() {
                     {p.featured ? <Badge tone="blue" className="ms-2">{t.admin.featured}</Badge> : null}
                   </Td>
                     <Td>
-                      <Switch checked={p.active} onCheckedChange={() => toggle.mutate(p)} aria-label={t.admin.active} />
+                      <Switch checked={p.active} onCheckedChange={async () => (!p.active || (await confirm(t.confirm.packageOff.replace("{name}", locale === "ar" ? p.name_ar : p.name_en)))) && toggle.mutate(p)} aria-label={t.admin.active} />
                     </Td>
                     <Td>
                       <Button
@@ -690,12 +749,12 @@ function SettingsForm() {
 function SettingsEditor({ initial, onSaved }: { initial: PlatformSettings; onSaved: () => void }) {
   const { t } = useI18n();
   const qc = useQueryClient();
-  const [s, setS] = useState({ ...initial, trial_days: String(initial.trial_days), trial_credits: String(initial.trial_credits), credits_per_contact: String(initial.credits_per_contact) });
+  const [s, setS] = useState({ ...initial, trial_days: String(initial.trial_days), trial_credits: String(initial.trial_credits), credits_per_contact: String(initial.credits_per_contact), outreach_daily_limit: String(initial.outreach_daily_limit ?? 50) });
   const save = useMutation({
     mutationFn: () =>
       api("/admin/settings", {
         method: "PUT",
-        body: { ...s, trial_days: Number(s.trial_days), trial_credits: Number(s.trial_credits), credits_per_contact: Number(s.credits_per_contact) },
+        body: { ...s, trial_days: Number(s.trial_days), trial_credits: Number(s.trial_credits), credits_per_contact: Number(s.credits_per_contact), outreach_daily_limit: Number(s.outreach_daily_limit) },
       }),
     onSuccess: () => {
       toast.success(t.common.saved);
@@ -708,6 +767,7 @@ function SettingsEditor({ initial, onSaved }: { initial: PlatformSettings; onSav
   const int = (v: string) => /^\d+$/.test(v.trim());
   const valid =
     int(s.trial_days) && int(s.trial_credits) && int(s.credits_per_contact) && Number(s.credits_per_contact) >= 1 &&
+    int(s.outreach_daily_limit) && Number(s.outreach_daily_limit) <= 5000 &&
     researchDefaultsValid(s.research_defaults);
   return (
     <div className="space-y-6">
@@ -726,6 +786,17 @@ function SettingsEditor({ initial, onSaved }: { initial: PlatformSettings; onSav
           </Field>
         </div>
         <p className="text-xs text-muted-foreground">{t.admin.settingsHint}</p>
+        <Field label={t.admin.outreachDailyLimit} htmlFor="st_outreach" hint={t.admin.outreachDailyLimitHint}>
+          <Input id="st_outreach" dir="ltr" inputMode="numeric" className="sm:w-40" value={s.outreach_daily_limit} onChange={(e) => setS({ ...s, outreach_daily_limit: e.target.value })} />
+        </Field>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label={t.admin.instructionsAr} htmlFor="st_instr_ar" hint={t.admin.instructionsHint}>
+            <Textarea id="st_instr_ar" dir="rtl" rows={4} value={s.payment_instructions_ar ?? ""} onChange={(e) => setS({ ...s, payment_instructions_ar: e.target.value })} />
+          </Field>
+          <Field label={t.admin.instructionsEn} htmlFor="st_instr_en">
+            <Textarea id="st_instr_en" dir="ltr" rows={4} value={s.payment_instructions_en ?? ""} onChange={(e) => setS({ ...s, payment_instructions_en: e.target.value })} />
+          </Field>
+        </div>
         <Field label={t.admin.signupReview} htmlFor="st_review" hint={t.admin.signupReviewHint}>
           <Switch id="st_review" checked={s.signup_review} onCheckedChange={(v) => setS({ ...s, signup_review: v })} />
         </Field>

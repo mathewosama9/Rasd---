@@ -106,6 +106,16 @@ INTEGRATIONS: dict[str, ProviderInfo] = {
         ["api_key"],
         "https://docs.lusha.com",
     ),
+    "truecaller": ProviderInfo(
+        "truecaller",
+        "Truecaller",
+        "enrichment",
+        "Caller ID for decision makers: confirms a person's phone by the name registered to it, and spots a "
+        "business mobile line registered to the decision maker. Unofficial (account installation id from "
+        "`truecallerpy login`); capped per day.",
+        ["installation_id"],
+        "https://github.com/sumithemmadi/truecallerpy",
+    ),
     "firecrawl": ProviderInfo(
         "firecrawl",
         "Firecrawl",
@@ -123,12 +133,6 @@ INTEGRATIONS: dict[str, ProviderInfo] = {
         "Service-account JSON for exporting leads to Sheets.",
         ["credentials_json"],
     ),
-    "n8n": ProviderInfo(
-        "n8n", "n8n Webhook", "webhook", "Optional webhook fired on campaign completion.", ["webhook_url"]
-    ),
-    "crm_webhook": ProviderInfo(
-        "crm_webhook", "CRM Webhook", "webhook", "Optional webhook receiving qualified leads.", ["webhook_url"]
-    ),
 }
 
 # Maps provider key -> {credential field: settings attribute} for env-based credentials.
@@ -138,6 +142,7 @@ ENV_CREDENTIALS: dict[str, dict[str, str]] = {
     "hunter": {"api_key": "hunter_api_key"},
     "apollo": {"api_key": "apollo_api_key"},
     "lusha": {"api_key": "lusha_api_key"},
+    "truecaller": {"installation_id": "truecaller_installation_id"},
     "x": {"bearer_token": "x_bearer_token"},
     "facebook": {"access_token": "facebook_access_token"},
     "anthropic": {"api_key": "anthropic_api_key"},
@@ -148,8 +153,6 @@ ENV_CREDENTIALS: dict[str, dict[str, str]] = {
     "firecrawl": {"api_key": "firecrawl_api_key"},
     "telegram": {"bot_token": "telegram_bot_token"},
     "google_sheets": {"credentials_json": "google_sheets_credentials_json"},
-    "n8n": {"webhook_url": "n8n_webhook_url"},
-    "crm_webhook": {"webhook_url": "crm_webhook_url"},
 }
 
 

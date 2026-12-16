@@ -23,6 +23,13 @@ class Business(UUIDPk, Timestamps, SoftDelete, Base):
             sqlite_where=text("normalized_domain IS NOT NULL AND deleted_at IS NULL"),
         ),
         Index("ix_businesses_ws_country_industry", "workspace_id", "country", "industry"),
+        Index(
+            "ix_businesses_ws_follow_up",
+            "workspace_id",
+            "follow_up_at",
+            postgresql_where=text("follow_up_at IS NOT NULL"),
+            sqlite_where=text("follow_up_at IS NOT NULL"),
+        ),
     )
 
     workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), index=True)
@@ -49,6 +56,9 @@ class Business(UUIDPk, Timestamps, SoftDelete, Base):
     contact_count: Mapped[int] = mapped_column(Integer, default=0)
     last_enriched_at: Mapped[datetime | None]
     last_analyzed_at: Mapped[datetime | None]
+    # Outreach (services/outreach.py): the last message or call, and when the customer wants to follow up.
+    last_contacted_at: Mapped[datetime | None] = mapped_column(index=True)
+    follow_up_at: Mapped[datetime | None]
 
     contacts: Mapped[list["BusinessContact"]] = relationship(back_populates="business", lazy="raise")
     sources: Mapped[list["BusinessSource"]] = relationship(back_populates="business", lazy="raise")
@@ -189,5 +199,7 @@ class OutreachActivity(UUIDPk, Timestamps, Base):
 
     business_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("businesses.id", ondelete="CASCADE"), index=True)
     user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
-    type: Mapped[str] = mapped_column(String(40))  # status_change | note | draft_created | tag | edit
+    # status_change | note | draft_created | tag | edit | outreach (services/outreach.py): sent_whatsapp, sent_email,
+    # email_failed, replied, call; their payload is {channel, contact_id, draft_id, to, subject, message_id}.
+    type: Mapped[str] = mapped_column(String(40))
     payload: Mapped[dict] = mapped_column(JSONType, default=dict)

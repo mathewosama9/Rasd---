@@ -15,7 +15,9 @@ CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-
 FROM base AS worker
 USER root
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
-RUN uv pip install --system "playwright>=1.48" && playwright install --with-deps chromium     && chmod -R a+rx /ms-playwright && rm -rf /var/lib/apt/lists/*
+# libatomic1: newer Playwright releases bundle a Node driver that links against it.
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
+    && uv pip install --system "playwright>=1.48" && playwright install --with-deps chromium    && chmod -R a+rx /ms-playwright && rm -rf /var/lib/apt/lists/*
 USER app
 HEALTHCHECK NONE
 CMD ["celery", "-A", "app.workers.celery_app", "worker", "-Q", "research,default,notify", "-l", "info"]

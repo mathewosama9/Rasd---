@@ -58,7 +58,7 @@ export function Reveal({
 
 /** Concentric radar rings with a slow sweep: the brand's background motif. Decorative only. */
 export function RadarBackdrop({ className, onDark = false }: { className?: string; onDark?: boolean }) {
-  const ring = onDark ? "border-rasd-400/15" : "border-rasd-600/15 dark:border-rasd-400/15";
+  const ring = onDark ? "border-mist-300/15" : "border-rasd-600/15 dark:border-mist-300/15";
   return (
     <div aria-hidden className={cn("pointer-events-none absolute rounded-full", className)}>
       {[0, 14, 28, 42].map((inset) => (
@@ -68,8 +68,8 @@ export function RadarBackdrop({ className, onDark = false }: { className?: strin
         className="absolute inset-0 animate-sweep rounded-full"
         style={{
           background: onDark
-            ? "conic-gradient(from 0deg, rgba(200,241,105,0.16), transparent 18%)"
-            : "conic-gradient(from 0deg, rgba(16,168,119,0.12), transparent 18%)",
+            ? "conic-gradient(from 0deg, rgba(240,74,29,0.16), transparent 18%)"
+            : "conic-gradient(from 0deg, rgba(74,35,128,0.12), transparent 18%)",
           maskImage: "radial-gradient(circle, black 55%, transparent 71%)",
         }}
       />
@@ -77,7 +77,7 @@ export function RadarBackdrop({ className, onDark = false }: { className?: strin
   );
 }
 
-/** A pulsing lime dot. */
+/** A pulsing Ember dot (the brand signal). */
 export function Ping({ className }: { className?: string }) {
   return (
     <span className={cn("relative inline-flex size-2.5", className)} aria-hidden>

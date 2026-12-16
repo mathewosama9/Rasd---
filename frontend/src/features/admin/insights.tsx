@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Banknote, CheckCircle2, Coins, Inbox, MessageSquareQuote, UserCheck, UserPlus, Users, Wallet } from "lucide-react";
+import { AlertTriangle, Banknote, Bell, CheckCircle2, Coins, CreditCard, Inbox, KeyRound, MessageSquareQuote, UserCheck, UserPlus, Users, Wallet } from "lucide-react";
 
 import { TrendChart } from "@/components/charts";
 import { Card, CardContent, CardHeader, CardTitle, Table, Td, Th } from "@/components/ui/primitives";
@@ -17,9 +17,20 @@ interface Money {
 interface AdminOverview {
   users: { last_7d: number; last_30d: number; total: number };
   workspaces: { total: number; active_30d: number };
-  revenue: { last_30d: Money[]; total: Money[]; monthly: (Money & { month: string })[] };
+  revenue: { last_30d: Money[]; prev_30d?: Money[]; total: Money[]; monthly: (Money & { month: string })[] };
   credits_used_30d: number;
-  attention: { pending_topups: number; pending_signups?: number; stuck_campaigns?: number; failed_campaigns_7d?: number; new_contacts: number; pending_reviews: number; sample_reviews: number };
+  attention: {
+    pending_topups: number;
+    pending_signups?: number;
+    stuck_campaigns?: number;
+    failed_campaigns_7d?: number;
+    new_contacts: number;
+    pending_reviews: number;
+    sample_reviews: number;
+    providers_down?: number;
+    notify_failed_24h?: number;
+    paypal_connected?: boolean;
+  };
   funnel: { signed_up: number; verified: number; first_search: number; paid: number };
   daily: { date: string; signups: number; credits_used: number }[];
 }
@@ -83,7 +94,7 @@ function Tile({
   );
 }
 
-export function AdminOverviewTab({ go }: { go: (tab: AdminTab) => void }) {
+export function AdminOverviewTab({ go }: { go: (tab: AdminTab, sub?: string) => void }) {
   const { t, locale } = useI18n();
   const o = t.admin.ov;
   const q = useQuery({ queryKey: ["admin-overview"], queryFn: () => api<AdminOverview>("/admin/overview"), refetchInterval: 60_000 });
@@ -91,14 +102,31 @@ export function AdminOverviewTab({ go }: { go: (tab: AdminTab) => void }) {
   if (q.error || !q.data) return <ErrorState error={q.error} onRetry={() => q.refetch()} />;
   const d = q.data;
   const n = (v: number) => formatNumber(v, locale);
-  const attention = [
-    { n: d.attention.pending_signups ?? 0, text: o.pendingSignups, tab: "users" as const, icon: UserCheck },
-    { n: d.attention.stuck_campaigns ?? 0, text: o.stuckCampaigns, tab: "jobs" as const, icon: AlertTriangle },
-    { n: d.attention.failed_campaigns_7d ?? 0, text: o.failedCampaigns, tab: "jobs" as const, icon: AlertTriangle },
-    { n: d.attention.pending_topups, text: o.pendingTopups, tab: "topups" as const, icon: Wallet },
-    { n: d.attention.new_contacts, text: o.newContacts, tab: "contacts" as const, icon: Inbox },
-    { n: d.attention.pending_reviews, text: o.pendingReviews, tab: "testimonials" as const, icon: MessageSquareQuote },
-  ].filter((x) => x.n > 0);
+  // Always the same rows in the same place, zero or not: the admin learns where to look,
+  // and green means "checked and clear", not "nothing loaded".
+  type Row = { key: string; label: string; value: string; warn: boolean; tab: AdminTab; sub?: string; icon: React.ComponentType<{ className?: string }> };
+  const h = o.health;
+  const count = (key: string, label: string, v: number, tab: AdminTab, icon: Row["icon"], sub?: string): Row => ({
+    key, label, value: n(v), warn: v > 0, tab, sub, icon,
+  });
+  const rows: Row[] = [
+    count("signups", h.signups, d.attention.pending_signups ?? 0, "users", UserCheck),
+    count("topups", h.topups, d.attention.pending_topups, "topups", Wallet),
+    count("stuck", h.stuck, d.attention.stuck_campaigns ?? 0, "jobs", AlertTriangle, "stuck"),
+    count("failed", h.failed, d.attention.failed_campaigns_7d ?? 0, "jobs", AlertTriangle, "failed"),
+    count("providers", h.providers, d.attention.providers_down ?? 0, "providers", KeyRound),
+    count("notify", h.notify, d.attention.notify_failed_24h ?? 0, "notifications", Bell),
+    {
+      key: "paypal",
+      label: h.paypal,
+      value: d.attention.paypal_connected === false ? h.paypalOff : h.paypalOn,
+      warn: d.attention.paypal_connected === false,
+      tab: "payments",
+      icon: CreditCard,
+    },
+    count("contacts", h.contacts, d.attention.new_contacts, "contacts", Inbox),
+    count("reviews", h.reviews, d.attention.pending_reviews, "testimonials", MessageSquareQuote),
+  ];
   const steps = (["signed_up", "verified", "first_search", "paid"] as const).map((k) => ({ k, v: d.funnel[k] }));
   const top = Math.max(1, d.funnel.signed_up);
 
@@ -120,7 +148,11 @@ export function AdminOverviewTab({ go }: { go: (tab: AdminTab) => void }) {
           dark
           label={o.revenue}
           value={money(d.revenue.last_30d, locale)}
-          hint={o.revenueHint.replace("{total}", money(d.revenue.total, locale))}
+          hint={
+            d.revenue.prev_30d
+              ? o.revenuePrev.replace("{prev}", money(d.revenue.prev_30d, locale)).replace("{total}", money(d.revenue.total, locale))
+              : o.revenueHint.replace("{total}", money(d.revenue.total, locale))
+          }
           icon={Banknote}
         />
         <Tile
@@ -143,26 +175,29 @@ export function AdminOverviewTab({ go }: { go: (tab: AdminTab) => void }) {
           <CardHeader>
             <CardTitle>{o.attention}</CardTitle>
           </CardHeader>
-          <CardContent className="space-y-2">
-            {attention.length === 0 ? (
-              <p className="flex items-center gap-2 text-sm text-muted-foreground">
-                <CheckCircle2 className="size-4 text-success" /> {o.allClear}
-              </p>
-            ) : (
-              attention.map((a) => (
-                <button
-                  key={a.tab}
-                  type="button"
-                  onClick={() => go(a.tab)}
-                  className="flex w-full items-center gap-3 rounded-xl border p-3 text-start text-sm hover:bg-muted"
-                >
-                  <span className="flex size-8 items-center justify-center rounded-lg bg-sun-500/15 text-[#7a5700] dark:text-sun-400">
-                    <a.icon className="size-4" />
-                  </span>
-                  {a.text.replace("{n}", n(a.n))}
-                </button>
-              ))
-            )}
+          <CardContent>
+            <ul className="divide-y">
+              {rows.map((r) => (
+                <li key={r.key}>
+                  <button
+                    type="button"
+                    onClick={() => go(r.tab, r.sub)}
+                    className="flex w-full items-center gap-3 rounded-lg px-1 py-2 text-start text-sm hover:bg-muted"
+                  >
+                    <span
+                      className={cn(
+                        "flex size-7 shrink-0 items-center justify-center rounded-lg",
+                        r.warn ? "bg-sun-500/15 text-[#7a5700] dark:text-sun-400" : "bg-success/10 text-success",
+                      )}
+                    >
+                      {r.warn ? <r.icon className="size-3.5" /> : <CheckCircle2 className="size-3.5" />}
+                    </span>
+                    <span className="flex-1">{r.label}</span>
+                    <span className={cn("tabular-nums", r.warn ? "font-semibold" : "text-muted-foreground")}>{r.value}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
           </CardContent>
         </Card>
         <Card className="lg:col-span-2">

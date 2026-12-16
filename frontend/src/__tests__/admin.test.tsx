@@ -3,6 +3,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ConfirmProvider } from "@/components/ui/confirm";
 import { AdminPage } from "@/features/admin/admin";
 import { I18nProvider } from "@/i18n/provider";
 
@@ -12,7 +13,9 @@ function wrap(ui: React.ReactNode) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <I18nProvider>
-      <QueryClientProvider client={qc}>{ui}</QueryClientProvider>
+      <QueryClientProvider client={qc}>
+        <ConfirmProvider>{ui}</ConfirmProvider>
+      </QueryClientProvider>
     </I18nProvider>,
   );
 }
@@ -54,7 +57,11 @@ const topup = {
     daily: [{ date: "2026-11-01", signups: 1, credits_used: 10 }],
   };
 
-beforeEach(() => window.localStorage.setItem("lh-locale", "en"));
+beforeEach(() => {
+  window.localStorage.setItem("lh-locale", "en");
+  // The admin section lives in the URL; start every test on the overview.
+  window.history.replaceState(null, "", "/app/admin");
+});
 afterEach(() => vi.restoreAllMocks());
 
 describe("admin page", () => {
@@ -72,8 +79,13 @@ describe("admin page", () => {
     expect(await screen.findByText("Nile Dental")).toBeInTheDocument();
     expect(screen.getByText("sara@nile.eg")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /View/ })).toHaveAttribute("href", "/api/v1/admin/topups/t1/receipt");
+    await userEvent.click(screen.getByRole("button", { name: "Approve" }));
+    // Approving adds points right away, so it asks first.
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/Approve 500 points for Nile Dental/)).toBeInTheDocument();
+    expect(spy.mock.calls.some(([u]) => String(u).endsWith("/approve"))).toBe(false);
     await act(async () => {
-      await userEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await userEvent.click(within(dialog).getByRole("button", { name: "Approve" }));
     });
     expect(spy.mock.calls.some(([u, i]) => String(u).endsWith("/admin/topups/t1/approve") && i?.method === "POST")).toBe(true);
   });
@@ -105,7 +117,9 @@ describe("admin page", () => {
     wrap(<AdminPage />);
     expect(await screen.findByText(/6 sample reviews are live on the website/)).toBeInTheDocument();
     expect(screen.getByText("1,500 EGP")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "1 top-up requests waiting" })).toBeInTheDocument();
+    // Fixed rows: a waiting top-up is counted, and rows with nothing waiting still show (as 0).
+    expect(screen.getByRole("button", { name: /Top-ups waiting\s*1/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Sign-ups waiting\s*0/ })).toBeInTheDocument();
     expect(screen.getByText(/4. Paid/)).toBeInTheDocument();
   });
 

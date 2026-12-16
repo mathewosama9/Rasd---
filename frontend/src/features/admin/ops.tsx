@@ -6,12 +6,16 @@ import { useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { useConfirm } from "@/components/ui/confirm";
 import { Badge, Card, CardContent, Input, Select, Table, Td, Th } from "@/components/ui/primitives";
 import { EmptyState, ErrorState, LoadingState, Spinner } from "@/components/ui/states";
+import { useUrlParam } from "@/hooks/use-url-param";
 import { useI18n } from "@/i18n/provider";
 import { api, API_BASE, setViewing, stopViewing } from "@/lib/api";
 import { cn, formatDate } from "@/lib/utils";
-import type { Page } from "@/types/api";
+import type { Page, ScheduleSummary } from "@/types/api";
+
+import { auditLabel } from "./audit-labels";
 
 const onError = (e: Error) => toast.error(e.message);
 
@@ -31,7 +35,7 @@ export function CsvButton({ path, query }: { path: string; query?: Record<string
 }
 
 /** Opens the customer's dashboard read-only; the admin's own session comes back from the strip on top. */
-export function ViewAsButton({ userId }: { userId: string }) {
+export function ViewAsButton({ userId, to = "/app" }: { userId: string; /** The page to open in their account. */ to?: string }) {
   const { t } = useI18n();
   const start = useMutation({
     mutationFn: () => api(`/admin/users/${userId}/impersonate`, { method: "POST" }),
@@ -39,7 +43,7 @@ export function ViewAsButton({ userId }: { userId: string }) {
       setViewing(true);
       // A full load: nothing cached as the admin can show up in the customer's view.
       // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-      window.location.assign(`${window.location.origin}/app`);
+      window.location.assign(`${window.location.origin}${to}`);
     },
     onError,
   });
@@ -129,7 +133,7 @@ export function ActivityAdmin() {
           >
             <option value="">{a.allActions}</option>
             {actions.data?.map((x) => (
-              <option key={x} value={x}>{x}</option>
+              <option key={x} value={x}>{auditLabel(x, locale)}</option>
             ))}
           </Select>
           <div className="relative w-full sm:w-72">
@@ -173,7 +177,7 @@ export function ActivityAdmin() {
                     <tr key={r.id}>
                       <Td className="whitespace-nowrap text-xs">{formatDate(r.created_at, locale)}</Td>
                       <Td>
-                        <code className="rounded bg-muted px-1.5 py-0.5 text-xs" dir="ltr">{r.action}</code>
+                        <span className="text-sm" title={r.action}>{auditLabel(r.action, locale)}</span>
                         {r.via !== "web" ? <Badge tone="neutral" className="ms-1.5">{r.via}</Badge> : null}
                       </Td>
                       <Td>
@@ -207,6 +211,7 @@ export function ActivityAdmin() {
 /* ---------------------------------------------------------------- campaign health */
 
 type HealthKind = "stuck" | "failed" | "running";
+const HEALTH_KINDS: readonly HealthKind[] = ["stuck", "failed", "running"];
 interface HealthRow {
   id: string;
   name: string;
@@ -215,6 +220,7 @@ interface HealthRow {
   origin: string;
   workspace_name: string;
   owner_email: string | null;
+  owner_id?: string | null;
   run_number: number | null;
   started_at: string | null;
   last_activity_at: string | null;
@@ -230,11 +236,38 @@ interface HealthSummary {
 
 const ACTIVE = ["queued", "discovering", "enriching", "analyzing"];
 
+/** Recurring campaigns at a glance (view only): how many run, how many are due today, why the others stopped. */
+function SchedulesSummaryCard() {
+  const { t } = useI18n();
+  const x = t.schedules;
+  const q = useQuery({ queryKey: ["admin-schedules-summary"], queryFn: () => api<ScheduleSummary>("/admin/schedules/summary"), refetchInterval: 60_000 });
+  if (!q.data) return null;
+  const paused = Object.entries(q.data.paused).filter(([, n]) => n > 0);
+  return (
+    <Card>
+      <CardContent className="space-y-2 p-4">
+        <p className="text-sm font-medium">{x.admin.title}</p>
+        <div className="flex flex-wrap gap-2 text-xs">
+          <Badge tone="green">{x.admin.active}: {q.data.active}</Badge>
+          <Badge tone="blue">{x.admin.dueToday}: {q.data.due_today}</Badge>
+          {paused.map(([reason, n]) => (
+            <Badge key={reason} tone={reason === "credits" || reason === "trial" ? "yellow" : "neutral"}>
+              {x.reasons[reason] ?? reason} ({n})
+            </Badge>
+          ))}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 export function JobsAdmin() {
   const { t, locale, label } = useI18n();
+  const confirm = useConfirm();
   const j = t.admin.ops.jobs;
   const qc = useQueryClient();
-  const [kind, setKind] = useState<HealthKind>("stuck");
+  // ?kind=failed opens straight on that list (the overview links here with it).
+  const [kind, setKind] = useUrlParam<HealthKind>("kind", HEALTH_KINDS, "stuck");
   const [page, setPage] = useState(1);
   const summary = useQuery({ queryKey: ["admin-health-summary"], queryFn: () => api<HealthSummary>("/admin/campaigns/health/summary"), refetchInterval: 60_000 });
   const q = useQuery({
@@ -262,6 +295,7 @@ export function JobsAdmin() {
   return (
     <div className="space-y-4">
       <p className="text-sm text-muted-foreground">{j.hint}</p>
+      <SchedulesSummaryCard />
       <Card>
         <CardContent className="space-y-4 p-4">
           <div className="flex flex-wrap gap-2">
@@ -336,13 +370,14 @@ export function JobsAdmin() {
                         <Td className="tabular-nums text-xs" dir="ltr">${r.cost_usd.toFixed(2)}</Td>
                         <Td>
                           <div className="flex flex-wrap gap-1.5">
+                            {r.owner_id ? <ViewAsButton userId={r.owner_id} to={`/app/campaigns/${r.id}`} /> : null}
                             {r.stuck ? (
-                              <Button size="sm" disabled={act.isPending} onClick={() => act.mutate({ id: r.id, action: "requeue" })}>
+                              <Button size="sm" disabled={act.isPending} onClick={async () => (await confirm({ description: t.confirm.rerun.replace("{name}", r.name), confirmLabel: j.requeue })) && act.mutate({ id: r.id, action: "requeue" })}>
                                 <RotateCcw /> {j.requeue}
                               </Button>
                             ) : null}
                             {!active ? (
-                              <Button size="sm" variant="outline" disabled={act.isPending} onClick={() => act.mutate({ id: r.id, action: "retry" })}>
+                              <Button size="sm" variant="outline" disabled={act.isPending} onClick={async () => (await confirm({ description: t.confirm.rerun.replace("{name}", r.name), confirmLabel: j.retry })) && act.mutate({ id: r.id, action: "retry" })}>
                                 <RotateCcw /> {j.retry}
                               </Button>
                             ) : null}
@@ -352,7 +387,7 @@ export function JobsAdmin() {
                                 variant="ghost"
                                 className="text-destructive"
                                 disabled={act.isPending}
-                                onClick={() => window.confirm(j.cancelConfirm.replace("{name}", r.name)) && act.mutate({ id: r.id, action: "cancel" })}
+                                onClick={async () => (await confirm({ description: j.cancelConfirm.replace("{name}", r.name), destructive: true })) && act.mutate({ id: r.id, action: "cancel" })}
                               >
                                 <Ban /> {j.cancel}
                               </Button>

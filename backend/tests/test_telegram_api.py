@@ -47,7 +47,7 @@ async def test_owner_link_is_auto_approved_and_can_run_campaign(app, client, dis
             "city": "Dubai",
             "industry": "real_estate",
             "sources": [{"provider_key": "demo"}],
-            "settings": {"target_count": 5, "max_companies": 5},
+            "settings": {"target_count": 5, "max_companies": 10},  # room for any without contacts
             "start": True,
         },
     )

@@ -46,6 +46,8 @@ class Campaign(UUIDPk, Timestamps, SoftDelete, Base):
     cost_ai: Mapped[float] = mapped_column(Float, default=0.0)
     last_error: Mapped[str | None] = mapped_column(Text)
 
+    # Set on the copies a recurring schedule makes (models/schedule.py); no FK: the schedule may be removed later.
+    schedule_id: Mapped[uuid.UUID | None] = mapped_column(index=True)
     telegram_chat_id: Mapped[int | None] = mapped_column(BigInteger)
     telegram_status_message_id: Mapped[int | None] = mapped_column(BigInteger)
 
@@ -108,3 +110,8 @@ class CampaignLead(UUIDPk, Timestamps, Base):
     processing_error: Mapped[str | None] = mapped_column(Text)
     # Credits charged for delivering this lead (0 = not charged); makes charging idempotent across runs.
     credits_charged: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Where the lead stands against the client's requested count (see LeadDelivery). Only DELIVERED leads are ever
+    # shown to the client or charged; the rest is the platform's working pool for this campaign.
+    delivery: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending", index=True)
+    # How promising the listing looked before any research (see research/delivery.py): research order.
+    promise: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")

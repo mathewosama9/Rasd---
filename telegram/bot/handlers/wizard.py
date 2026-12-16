@@ -1,8 +1,10 @@
 """New-search wizard. One message is edited from step to step (with Back), or the user types a request in
 their own words and lands on the summary straight away.
 
-Steps: mode -> country -> city -> industry -> count -> summary. Discovery sources are chosen automatically
-(customers never see source names), and the summary shows the credit estimate before anything starts.
+Steps: mode -> country -> city -> industry -> count -> summary. The summary shows the credit estimate before
+anything starts. Customers only choose what they want (place, industry, how many): the platform's research settings
+decide the sources and everything else, so the bot sends none. Platform admins (is_superuser in /telegram/whoami)
+still get the automatic source pick and the smart-analysis toggle.
 """
 import re
 from contextlib import suppress
@@ -50,6 +52,7 @@ def pick_sources(providers: list[dict], demo_mode: bool) -> list[str]:
 
 
 def campaign_body(data: dict, lang: str, meta: dict, start: bool) -> dict:
+    """Customers send targeting and the lead count only; the backend applies the platform's research settings."""
     industry = data.get("industry_label") or industry_name(meta, data["industry"], lang)
     place = data.get("city_label") or data.get("city") or country_name(meta, data["country"], lang)
     count = int(data["count"])
@@ -63,11 +66,12 @@ def campaign_body(data: dict, lang: str, meta: dict, start: bool) -> dict:
         "excluded_keywords": [k[:120] for k in data.get("excluded_keywords", [])][:30],
         "characteristics": [k[:200] for k in data.get("characteristics", [])][:20],
         "services": data.get("services", [])[:10],
-        "sources": [{"provider_key": s} for s in data["sources"]],
-        "settings": {"target_count": count, "max_companies": min(count * 2, 1000),
-                     "ai_analysis": data.get("ai", True)},
+        "settings": {"target_count": count},
         "start": start,
     }
+    if data.get("admin"):
+        body["sources"] = [{"provider_key": s} for s in data.get("sources") or []]
+        body["settings"].update(max_companies=min(count * 2, 1000), ai_analysis=data.get("ai", True))
     if data.get("nl_query"):
         body["nl_query"] = data["nl_query"][:2000]
     return body
@@ -123,18 +127,20 @@ async def _view(step: str, data: dict, lang: str, api: BackendClient, uid: int,
     if step == "custom_count":
         return t("ask_custom_count", lang), text_input_kb(lang)
     # summary
-    sources = pick_sources(await api.providers(uid), meta["demo_mode"])
+    admin = bool(data.get("admin"))
+    sources = pick_sources(await api.providers(uid), meta["demo_mode"]) if admin else None
     await state.update_data(sources=sources)
     data = {**data, "sources": sources}
     estimate = None
-    if sources:
+    if sources or not admin:
         try:
             estimate = await api.estimate(uid, campaign_body(data, lang, meta, start=False))
         except ApiError:
             estimate = None  # the summary still works; the backend re-checks credits on start
     balance = (estimate or {}).get("credit_balance")
     need_topup = balance is not None and balance <= 0 and sources != ["demo"]
-    kb = summary_kb(lang, data.get("ai", True), can_start=bool(sources) and not need_topup, need_topup=need_topup)
+    can_start = (bool(sources) or not admin) and not need_topup
+    kb = summary_kb(lang, data.get("ai", True) if admin else None, can_start=can_start, need_topup=need_topup)
     return summary_card(data, estimate, lang, meta), kb
 
 
@@ -178,28 +184,32 @@ async def _after_country(event: Message | CallbackQuery, state: FSMContext, code
 
 # Entry points ----------------------------------------------------------------------------------------
 
-async def begin(event: Message | CallbackQuery, state: FSMContext, lang: str, api: BackendClient,
-                step: str = "mode") -> None:
+async def fresh(state: FSMContext, me: dict | None) -> None:
     await state.clear()
-    await state.update_data(history=[], ai=True)
+    await state.update_data(history=[], ai=True, admin=bool((me or {}).get("is_superuser")))
+
+
+async def begin(event: Message | CallbackQuery, state: FSMContext, lang: str, api: BackendClient,
+                me: dict | None, step: str = "mode") -> None:
+    await fresh(state, me)
     await goto(event, state, step, lang, api, push=False)
 
 
 @router.message(Command("new"))
 async def new_cmd(message: Message, state: FSMContext, lang: str, api: BackendClient, me: dict) -> None:
-    await begin(message, state, lang, api)
+    await begin(message, state, lang, api, me)
 
 
 @router.callback_query(F.data == "m:new")
 async def new_cb(cb: CallbackQuery, state: FSMContext, lang: str, api: BackendClient, me: dict) -> None:
-    await begin(cb, state, lang, api)
+    await begin(cb, state, lang, api, me)
     await cb.answer()
 
 
 @router.callback_query(F.data == "w:cancel")
-async def cancel(cb: CallbackQuery, state: FSMContext, lang: str) -> None:
+async def cancel(cb: CallbackQuery, state: FSMContext, lang: str, me: dict | None = None) -> None:
     await state.clear()
-    await show(cb, t("cancelled_wizard", lang), main_menu(lang))
+    await show(cb, t("cancelled_wizard", lang), main_menu(lang, admin=bool((me or {}).get("is_superuser"))))
     await cb.answer()
 
 
@@ -393,7 +403,11 @@ async def custom_count(message: Message, state: FSMContext, lang: str, api: Back
 
 @router.callback_query(StateFilter(NewCampaign.summary), F.data == "w:ai")
 async def toggle_ai(cb: CallbackQuery, state: FSMContext, lang: str, api: BackendClient) -> None:
-    await state.update_data(ai=not (await state.get_data()).get("ai", True))
+    data = await state.get_data()
+    if not data.get("admin"):  # a platform setting: customers have no such button
+        await cb.answer()
+        return
+    await state.update_data(ai=not data.get("ai", True))
     await goto(cb, state, "summary", lang, api, push=False)
     await cb.answer()
 
@@ -410,12 +424,15 @@ async def edit_field(cb: CallbackQuery, state: FSMContext, lang: str, api: Backe
 async def go(cb: CallbackQuery, state: FSMContext, lang: str, api: BackendClient) -> None:
     data = await state.get_data()
     meta = await api.meta()
-    if not data.get("sources"):
+    if data.get("admin") and not data.get("sources"):
         await cb.answer(t("no_sources", lang), show_alert=True)
         return
     try:
         c = await api.create_campaign(cb.from_user.id, campaign_body(data, lang, meta, start=True))
     except ApiError as exc:
+        if exc.code == "no_sources":  # the platform has no search source connected right now
+            await cb.answer(t("no_sources", lang), show_alert=True)
+            return
         text = credit_message(exc.code, lang)
         if text is None:
             raise
@@ -438,6 +455,5 @@ async def typed_during_wizard(message: Message, state: FSMContext, lang: str, ap
 @router.message(StateFilter(None), TEXT_INPUT)
 async def plain_text_search(message: Message, state: FSMContext, lang: str, api: BackendClient, me: dict) -> None:
     """Any plain message outside a flow starts a search from it: the fastest way to use the bot."""
-    await state.clear()
-    await state.update_data(history=[], ai=True)
+    await fresh(state, me)
     await from_text(message, state, lang, api)

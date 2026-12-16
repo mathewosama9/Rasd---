@@ -22,6 +22,7 @@ import { useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { useConfirm } from "@/components/ui/confirm";
 import {
   Badge,
   type BadgeTone,
@@ -247,6 +248,7 @@ export function UserDialog({ id, onOpen, onClose }: { id: string; onOpen: (id: s
 
 function Header({ d, onDone }: { d: UserDetail; onDone: (d?: UserDetail) => void }) {
   const { t, locale } = useI18n();
+  const confirm = useConfirm();
   const u = t.admin.users;
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
@@ -289,7 +291,7 @@ function Header({ d, onDone }: { d: UserDetail; onDone: (d?: UserDetail) => void
         <div className="ms-auto flex flex-wrap gap-2">
           {!d.is_superuser && d.is_active && d.workspaces.length ? <ViewAsButton userId={d.id} /> : null}
           {d.approval_status !== "approved" ? (
-            <Button size="sm" disabled={approve.isPending} onClick={() => approve.mutate()}>
+            <Button size="sm" disabled={approve.isPending} onClick={async () => (await confirm({ description: t.confirm.approveSignup.replace("{name}", d.full_name || d.email), confirmLabel: u.approve })) && approve.mutate()}>
               {approve.isPending ? <Spinner /> : d.approval_status === "rejected" ? <RotateCcw /> : <Check />}
               {d.approval_status === "rejected" ? u.readmit : u.approve}
             </Button>
@@ -329,6 +331,7 @@ function Header({ d, onDone }: { d: UserDetail; onDone: (d?: UserDetail) => void
 
 function ProfileTab({ d, onDone }: { d: UserDetail; onDone: (d?: UserDetail) => void }) {
   const { t, locale } = useI18n();
+  const confirm = useConfirm();
   const u = t.admin.users;
   const countries = useMemo(() => countryOptions(locale), [locale]);
   const initial = {
@@ -407,8 +410,8 @@ function ProfileTab({ d, onDone }: { d: UserDetail; onDone: (d?: UserDetail) => 
               checked={d.is_active}
               disabled={d.is_superuser}
               aria-label={u.active}
-              onCheckedChange={(v) => {
-                if (v || window.confirm(u.deactivateConfirm)) patch.mutate({ is_active: v });
+              onCheckedChange={async (v) => {
+                if (v || (await confirm({ description: u.deactivateConfirm, destructive: true }))) patch.mutate({ is_active: v });
               }}
             />
           </div>
@@ -442,6 +445,7 @@ function ProfileTab({ d, onDone }: { d: UserDetail; onDone: (d?: UserDetail) => 
 
 function BillingTab({ d, onDone }: { d: UserDetail; onDone: (d?: UserDetail) => void }) {
   const { t, locale, label } = useI18n();
+  const confirm = useConfirm();
   const u = t.admin.users;
   const [rejectingTopup, setRejectingTopup] = useState<string | null>(null);
   const [topupReason, setTopupReason] = useState("");
@@ -513,11 +517,11 @@ function BillingTab({ d, onDone }: { d: UserDetail; onDone: (d?: UserDetail) => 
                     <Td>
                       {p.status === "pending" && p.method !== "paypal" ? (
                         <div className="flex gap-1">
-                          <Button size="sm" disabled={approveTopup.isPending} onClick={() => approveTopup.mutate(p.id)}>
+                          <Button size="sm" disabled={approveTopup.isPending} onClick={async () => (await confirm({ description: t.confirm.approveTopup.replace("{n}", formatNumber(p.credits, locale)).replace("{ws}", d.full_name || d.email), confirmLabel: t.admin.approve })) && approveTopup.mutate(p.id)}>
                             <Check /> {t.admin.approve}
                           </Button>
                           <Button size="sm" variant="outline" onClick={() => setRejectingTopup(p.id)}>
-                            <X />
+                            <X /> {t.admin.reject}
                           </Button>
                         </div>
                       ) : null}
@@ -581,6 +585,7 @@ type Panel = "credits" | "package" | "trial" | null;
 
 function WorkspaceControls({ userId, w, onDone }: { userId: string; w: WorkspaceDetail; onDone: (d?: UserDetail) => void }) {
   const { t, locale, label } = useI18n();
+  const confirm = useConfirm();
   const u = t.admin.users;
   const [panel, setPanel] = useState<Panel>(null);
   const [delta, setDelta] = useState("");
@@ -676,15 +681,15 @@ function WorkspaceControls({ userId, w, onDone }: { userId: string; w: Workspace
         <Button size="sm" variant={panel === "trial" ? "default" : "outline"} onClick={() => setPanel(panel === "trial" ? null : "trial")}>
           {u.editTrial}
         </Button>
-        <Button size="sm" variant="ghost" onClick={() => patch.mutate({ billing_exempt: !w.billing_exempt })}>
+        <Button size="sm" variant="ghost" onClick={async () => (await confirm((w.billing_exempt ? t.confirm.meter : t.confirm.exempt).replace("{ws}", w.name))) && patch.mutate({ billing_exempt: !w.billing_exempt })}>
           {w.billing_exempt ? t.admin.meter : t.admin.exemptAction}
         </Button>
         <Button
           size="sm"
           variant="ghost"
           className={w.suspended_at ? undefined : "text-destructive"}
-          onClick={() => {
-            if (w.suspended_at || window.confirm(t.admin.suspendConfirm.replace("{ws}", w.name))) patch.mutate({ suspended: !w.suspended_at });
+          onClick={async () => {
+            if (w.suspended_at || (await confirm({ description: t.admin.suspendConfirm.replace("{ws}", w.name), destructive: true }))) patch.mutate({ suspended: !w.suspended_at });
           }}
         >
           {w.suspended_at ? <ShieldCheck /> : <ShieldOff />} {w.suspended_at ? t.admin.unsuspend : t.admin.suspend}
@@ -764,7 +769,7 @@ function WorkspaceControls({ userId, w, onDone }: { userId: string; w: Workspace
               +{n} {u.days}
             </Button>
           ))}
-          <Button size="sm" variant="ghost" className="text-destructive" disabled={patch.isPending} onClick={() => patch.mutate({ trial_ends_at: new Date().toISOString() })}>
+          <Button size="sm" variant="ghost" className="text-destructive" disabled={patch.isPending} onClick={async () => (await confirm({ description: t.confirm.endTrial, destructive: true })) && patch.mutate({ trial_ends_at: new Date().toISOString() })}>
             {u.endTrialNow}
           </Button>
         </div>

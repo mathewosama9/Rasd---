@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   Ban,
   ChevronDown,
+  ChevronLeft,
   Coins,
   FlaskConical,
   Globe,
@@ -33,7 +34,8 @@ import { Dialog as RDialog, DropdownMenu as RMenu } from "radix-ui";
 import { Suspense, useEffect, useState, useSyncExternalStore } from "react";
 
 import { DemoBadge } from "@/components/badges";
-import { Lockup, LogoMark } from "@/components/brand/logo";
+import { Lockup, LogoMark, RadarGlyph } from "@/components/brand/logo";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/states";
 import { VerifyEmailBanner } from "@/features/auth/account-forms";
@@ -96,18 +98,51 @@ const ADMIN_NAV = { href: "/app/admin", key: "admin", icon: ShieldCheck } as con
 type NavItem = { href: string; key: keyof ReturnType<typeof useI18n>["t"]["nav"]; icon: React.ComponentType<{ className?: string }> };
 
 function isActive(pathname: string, href: string) {
-  return href === "/app" ? pathname === "/app" : pathname.startsWith(href) && !(href === "/app/campaigns" && pathname === "/app/campaigns/new");
+  return href === "/app" ? pathname === "/app" : pathname.startsWith(href);
 }
 
-function NavLinks({ onNavigate, collapsed = false }: { onNavigate?: () => void; collapsed?: boolean }) {
+/** The browser tab follows the dashboard language (page metadata is static and Arabic). */
+const TITLES: [prefix: string, key: NavItem["key"]][] = [
+  ["/app/campaigns/new", "newCampaign"],
+  ["/app/campaigns", "campaigns"],
+  ["/app/leads", "leads"],
+  ["/app/billing", "billing"],
+  ["/app/settings", "settings"],
+  ["/app/suppression", "suppression"],
+  ["/app/admin", "admin"],
+  ["/app", "overview"],
+];
+/** Renders nothing; sits inside <Suspense> because usePathname() streams in after prerendering. */
+function PageTitle() {
+  const pathname = usePathname();
+  const { t } = useI18n();
+  useEffect(() => {
+    const key = TITLES.find(([p]) => pathname.startsWith(p))?.[1];
+    const name = pathname.startsWith("/app/notifications") ? t.notify.pageTitle : key ? t.nav[key] : null;
+    document.title = name ? `${name} · ${t.appName}` : t.appName;
+  }, [pathname, t]);
+  return null;
+}
+
+function NavLinks({ onNavigate, collapsed = false, secondaryOnly = false }: { onNavigate?: () => void; collapsed?: boolean; secondaryOnly?: boolean }) {
   const { t } = useI18n();
   const { data: me } = useMe();
-  const secondary: readonly NavItem[] = me?.user.is_superuser ? [...NAV_SECONDARY, ADMIN_NAV] : NAV_SECONDARY;
+  const divider = <div className={cn("my-3 h-px bg-white/10", collapsed ? "mx-1" : "mx-3")} aria-hidden />;
   return (
     <nav className="flex flex-col gap-0.5" aria-label={t.common.mainNav}>
-      <NavGroup items={NAV_PRIMARY} onNavigate={onNavigate} collapsed={collapsed} />
-      <div className={cn("my-3 h-px bg-white/10", collapsed ? "mx-1" : "mx-3")} aria-hidden />
-      <NavGroup items={secondary} onNavigate={onNavigate} collapsed={collapsed} />
+      {me?.user.is_superuser ? (
+        <>
+          <NavGroup items={[ADMIN_NAV]} onNavigate={onNavigate} collapsed={collapsed} />
+          {divider}
+        </>
+      ) : null}
+      {secondaryOnly ? null : (
+        <>
+          <NavGroup items={NAV_PRIMARY} onNavigate={onNavigate} collapsed={collapsed} />
+          {divider}
+        </>
+      )}
+      <NavGroup items={NAV_SECONDARY} onNavigate={onNavigate} collapsed={collapsed} />
     </nav>
   );
 }
@@ -227,14 +262,25 @@ function CreditCard({ onNavigate, collapsed = false }: { onNavigate?: () => void
   );
 }
 
-function Sidebar({ onNavigate, collapsed = false, onToggle }: { onNavigate?: () => void; collapsed?: boolean; onToggle?: () => void }) {
+function Sidebar({
+  onNavigate,
+  collapsed = false,
+  onToggle,
+  secondaryOnly = false,
+}: {
+  onNavigate?: () => void;
+  collapsed?: boolean;
+  onToggle?: () => void;
+  /** The phone drawer: the bottom bar already has the daily pages and "New campaign". */
+  secondaryOnly?: boolean;
+}) {
   const { t, locale } = useI18n();
   const ToggleIcon = collapsed ? PanelLeftOpen : PanelLeftClose;
   return (
     <div className={cn("flex h-full flex-col gap-6 overflow-y-auto overflow-x-hidden bg-sidebar text-sidebar-foreground", collapsed ? "px-2 py-4" : "p-4")}>
       <div className={cn("flex items-center gap-2", collapsed ? "flex-col" : "justify-between")}>
         <Link href="/app" className={cn("pt-1", !collapsed && "px-1")} onClick={onNavigate} aria-label={t.appName}>
-          {collapsed ? <LogoMark className="size-9" /> : <Lockup locale={locale} markClassName="size-9" />}
+          {collapsed ? <RadarGlyph className="size-8" /> : <Lockup locale={locale} onDark />}
         </Link>
         {onToggle ? (
           <button
@@ -249,13 +295,15 @@ function Sidebar({ onNavigate, collapsed = false, onToggle }: { onNavigate?: () 
           </button>
         ) : null}
       </div>
-      <Button asChild variant="accent" className={collapsed ? "justify-center px-0" : "justify-start"}>
-        <Link href="/app/campaigns/new" onClick={onNavigate} aria-label={collapsed ? t.nav.newCampaign : undefined} title={collapsed ? t.nav.newCampaign : undefined}>
-          <Plus /> {collapsed ? null : t.nav.newCampaign}
-        </Link>
-      </Button>
+      {secondaryOnly ? null : (
+        <Button asChild variant="accent" className={collapsed ? "justify-center px-0" : "justify-start"}>
+          <Link href="/app/campaigns/new" onClick={onNavigate} aria-label={collapsed ? t.nav.newCampaign : undefined} title={collapsed ? t.nav.newCampaign : undefined}>
+            <Plus /> {collapsed ? null : t.nav.newCampaign}
+          </Link>
+        </Button>
+      )}
       <Suspense fallback={<div className="h-48" />}>
-        <NavLinks onNavigate={onNavigate} collapsed={collapsed} />
+        <NavLinks onNavigate={onNavigate} collapsed={collapsed} secondaryOnly={secondaryOnly} />
       </Suspense>
       <div className="mt-auto">
         <CreditCard onNavigate={onNavigate} collapsed={collapsed} />
@@ -382,6 +430,7 @@ function TopBar() {
       <div className="min-w-0 flex-1 truncate text-sm font-medium text-muted-foreground">{me?.workspace_name}</div>
       <CreditBadge />
       {me?.demo_mode ? <DemoBadge /> : null}
+      <ThemeToggle className="hidden sm:inline-flex" />
       <NotificationBell />
       <UserMenu />
     </header>
@@ -416,7 +465,7 @@ function MobileNav({ open, onOpenChange }: { open: boolean; onOpenChange: (v: bo
         <RDialog.Content className="fixed inset-y-0 start-0 z-50 w-72 shadow-2xl md:hidden">
           <RDialog.Title className="sr-only">{t.common.mainNav}</RDialog.Title>
           <RDialog.Description className="sr-only">{t.common.mainNav}</RDialog.Description>
-          <Sidebar onNavigate={() => onOpenChange(false)} />
+          <Sidebar onNavigate={() => onOpenChange(false)} secondaryOnly />
           <RDialog.Close asChild>
             <Button variant="ghost" size="icon" className="absolute end-2 top-3 text-sidebar-foreground hover:bg-white/10" aria-label={t.common.closeMenu}>
               <X />
@@ -465,6 +514,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="flex min-h-screen">
+      <Suspense fallback={null}>
+        <PageTitle />
+      </Suspense>
       <aside className={cn("fixed inset-y-0 start-0 z-40 hidden transition-[width] duration-200 md:block", collapsed ? "w-16" : "w-64")}>
         <Sidebar collapsed={collapsed} onToggle={() => setSidebarCollapsed(!collapsed)} />
       </aside>
@@ -479,13 +531,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         ) : null}
         {me.impersonated_by ? <ImpersonationStrip email={me.user.email} /> : null}
-        {/* Both strips act (POST), which an admin viewing the account cannot do. */}
-        {me.user.email_verified_at === null && !me.impersonated_by ? <EmailStrip email={me.user.email} /> : null}
         {/* Viewers cannot create link codes; everyone else sees this until Telegram is linked. */}
         {me.telegram_status && me.telegram_status !== "linked" && me.role !== "viewer" && !me.impersonated_by ? (
           <TelegramStrip status={me.telegram_status} />
         ) : null}
-        {me.user.approval_status === "pending" ? <ReviewStrip /> : null}
+        {/* One account strip at a time: waiting for approval first, then confirming the email.
+            The email strip acts (POST), which an admin viewing the account cannot do. */}
+        {me.user.approval_status === "pending" ? (
+          <ReviewStrip />
+        ) : me.user.email_verified_at === null && !me.impersonated_by ? (
+          <EmailStrip email={me.user.email} />
+        ) : null}
         <main className="mx-auto w-full max-w-[1400px] flex-1 p-4 pb-28 md:p-6">{children}</main>
       </div>
     </div>
@@ -496,14 +552,30 @@ export function PageHeader({
   title,
   subtitle,
   actions,
+  back,
 }: {
   title: string;
   subtitle?: string;
   actions?: React.ReactNode;
+  /** Where this detail page sits: "← Leads" (and optionally more links, e.g. the campaign it came from). */
+  back?: { href: string; label: string }[];
 }) {
   return (
     <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-      <div>
+      <div className="min-w-0">
+        {back?.length ? (
+          <nav aria-label="Breadcrumb" className="mb-1.5 flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
+            {back.map((b, i) => (
+              <span key={b.href} className="inline-flex items-center gap-1.5">
+                {i > 0 ? <span aria-hidden>·</span> : null}
+                <Link href={b.href} className="inline-flex items-center gap-1 hover:text-foreground hover:underline">
+                  {i === 0 ? <ChevronLeft className="size-3.5 rtl:rotate-180" aria-hidden /> : null}
+                  {b.label}
+                </Link>
+              </span>
+            ))}
+          </nav>
+        ) : null}
         <h1 className="text-2xl font-bold tracking-tight">{title}</h1>
         {subtitle ? <p className="mt-1 text-sm text-muted-foreground">{subtitle}</p> : null}
       </div>

@@ -22,7 +22,7 @@ from statistics import median
 from typing import Any
 
 import httpx
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import and_, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -43,13 +43,14 @@ from app.models import (
     WorkspaceProfile,
 )
 from app.models.enums import CampaignStatus, ContactType, Priority, ProviderStatus, Stage, VerificationStatus
+from app.research import delivery as dlv
 from app.research import geo, serper
 from app.research.analysis.ai_service import AI_PROVIDERS, AIRefused, AIService, AIUnavailable
 from app.research.analysis.heuristic import heuristic_analysis
 from app.research.analysis.schemas import BusinessAnalysis
 from app.research.analysis.web_ai import COUNCIL, ask_council, dump_answers, load_answers, to_candidates
 from app.research.catalog import INDUSTRY_RULES, decision_roles, industry_label, place_names
-from app.research.enrichment import people_finders
+from app.research.enrichment import people_finders, truecaller
 from app.research.enrichment.contacts import ContactFinding, classify_email, is_junk_email, social_profile_url
 from app.research.enrichment.decision_makers import (
     DecisionMaker,
@@ -108,6 +109,7 @@ from app.research.scraping.parsers import ScrapeBlocked
 from app.research.scraping.sessions import SessionExpired, daily_limit, load_sessions, mark_expired, take_quota
 from app.services import credits as credit_svc
 from app.services import providers as provider_svc
+from app.services import webhooks as webhook_svc
 from app.services.events import emit, publish
 from app.services.notify.events import campaign_first_ready
 from app.services.profile import seller_context
@@ -130,6 +132,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "max_runtime_minutes": None,  # None: run until done (the admin can set a cap in Admin → Settings)
     "concurrency": 4,
     "exclude_duplicates": False,
+    # Delivery (research/delivery.py): reachable leads researched beyond the requested count, and businesses
+    # screened per lead asked for.
+    "companies_per_target": dlv.DEFAULT_COMPANIES_PER_TARGET,
     # Relevance gate (enrichment/relevance.py): drop closed places, places far from the city and other kinds of
     # business before anything is spent on them.
     "relevance_check": True,
@@ -250,6 +255,7 @@ class CampaignPipeline:
         self._roles: tuple[str, ...] | None = None
         self._finders: list[tuple[str, Any]] | None = None  # connected paid people finders, in order
         self._finder_off: set[str] = set()  # finders that failed for an account reason during this run
+        self._caller_id: truecaller.TruecallerCheck | None | bool = False  # False = not built yet
         self._person_search_blocked = False
         self._direct_found = 0  # decision makers delivered with a direct email/phone
         self._people_rejected = 0  # candidates turned down by verification (not delivered)
@@ -270,6 +276,7 @@ class CampaignPipeline:
         self.only_business: uuid.UUID | None = None  # re-analysis of a single lead
         self.partial_reasons: list[str] = list((run.checkpoint or {}).get("partial_reasons", []))
         self._last_progress_push = 0.0
+        self._an_ctx: dict[str, Any] | None = None  # analysis context, built on first use
 
     # ---------------------------------------------------------------- helpers
 
@@ -364,26 +371,6 @@ class CampaignPipeline:
             raise StopRun("Credits exhausted", CampaignStatus.PARTIALLY_COMPLETED, "credits_exhausted")
         return room
 
-    async def _charge_lead(self, lead: CampaignLead, business: Business) -> None:
-        """Charge once for a business new to the workspace delivered with a usable contact.
-
-        If the balance ran out (e.g. another campaign spent it meanwhile) the lead is left unfinished, so a later
-        run delivers and charges it, and the run stops.
-        """
-        per = await self._credits_per_contact()
-        if not per or lead.pre_existing or lead.credits_charged:
-            return
-        if not await credit_svc.has_usable_contact(self.db, business.id):
-            return
-        try:
-            await credit_svc.charge(
-                self.db, self.workspace.id, per, campaign_id=self.campaign.id, business_id=business.id
-            )
-        except credit_svc.InsufficientCredits:
-            raise StopRun("Credits exhausted", CampaignStatus.PARTIALLY_COMPLETED, "credits_exhausted") from None
-        lead.credits_charged = per
-        await self.db.commit()  # release the workspace row lock straight away
-
     async def _refresh_costs(self) -> None:
         await self.db.flush()
         usage = await self.db.scalar(
@@ -400,7 +387,13 @@ class CampaignPipeline:
         self.campaign.cost_ai = round(float(ai or 0.0), 4)
 
     async def compute_stats(self) -> dict[str, Any]:
+        """Counters the client sees cover delivered leads only, so they never exceed what was asked for, and grow
+        as leads pass the quality bar during the run. The screening behind them (reserve, unreachable, still to
+        research) is under "internal", which only platform admins receive (see client_stats)."""
         cid = self.campaign.id
+        target = int(self.settings["target_count"])
+        finished = self._stage_done(Stage.LEAD_SCORING)
+        in_view = and_(CampaignLead.campaign_id == cid, CampaignLead.delivery == dlv.DELIVERED)
         leads = (
             await self.db.execute(
                 select(
@@ -409,18 +402,25 @@ class CampaignPipeline:
                     func.count().filter(CampaignLead.analyzed),
                     func.count().filter(CampaignLead.scored),
                     func.count().filter(CampaignLead.qualified),
-                    # Researched leads are usable (contacts, decision maker) before the final scoring stage.
-                    func.count().filter(or_(CampaignLead.enriched, CampaignLead.scored)),
                     func.count().filter(CampaignLead.priority == Priority.HIGH),
                     func.count().filter(CampaignLead.processing_error.is_not(None)),
-                ).where(CampaignLead.campaign_id == cid)
+                ).where(in_view)
             )
         ).one()
+        by_state = dict(
+            (
+                await self.db.execute(
+                    select(CampaignLead.delivery, func.count())
+                    .where(CampaignLead.campaign_id == cid)
+                    .group_by(CampaignLead.delivery)
+                )
+            ).all()
+        )
         contact_rows = (
             await self.db.execute(
                 select(BusinessContact.type, BusinessContact.verification_status, func.count())
                 .join(CampaignLead, CampaignLead.business_id == BusinessContact.business_id)
-                .where(CampaignLead.campaign_id == cid)
+                .where(in_view)
                 .group_by(BusinessContact.type, BusinessContact.verification_status)
             )
         ).all()
@@ -428,52 +428,65 @@ class CampaignPipeline:
             select(func.count(func.distinct(BusinessContact.business_id)))
             .join(CampaignLead, CampaignLead.business_id == BusinessContact.business_id)
             .where(
-                CampaignLead.campaign_id == cid,
+                in_view,
                 BusinessContact.type.in_([ContactType.EMAIL, ContactType.PHONE, ContactType.WHATSAPP]),
             )
         )
+
+        def cap(n: Any) -> int:
+            return min(int(n or 0), target)
+
         emails = sum(n for t, _, n in contact_rows if t == ContactType.EMAIL)
         verified = sum(n for t, v, n in contact_rows if t == ContactType.EMAIL and v == VerificationStatus.VERIFIED)
         cp = self.checkpoint
+        delivered = cap(leads[0])
         stats = {
-            "target": int(self.settings["target_count"]),
+            "target": target,
             "discovered": int(cp.get("discovered", 0)),
             "duplicates_removed": int(cp.get("duplicates_removed", 0)),
-            "unique_leads": leads[0],
-            "enriched": leads[1],
-            "analyzed": leads[2],
-            "scored": leads[3],
-            "qualified": leads[4],
-            "ready": leads[5],
-            "high_priority": leads[6],
-            "lead_errors": leads[7],
+            "unique_leads": delivered,
+            "enriched": cap(leads[1]),
+            "analyzed": cap(leads[2]),
+            "scored": cap(leads[3]),
+            "qualified": cap(leads[4]),
+            "ready": delivered,  # every delivered lead is usable: researched, reachable, charged
+            "high_priority": cap(leads[5]),
+            "lead_errors": cap(leads[6]),
             "recent_found": list(cp.get("recent_found", [])),
             "contacts_found": sum(n for _, _, n in contact_rows),
-            "businesses_with_contacts": int(with_contacts or 0),
+            "businesses_with_contacts": cap(with_contacts),
             "emails_found": emails,
             "verified_emails": verified,
             "rate_limit_warnings": int(cp.get("rate_limit_warnings", 0)),
             "provider_failures": int(cp.get("provider_failures", 0)),
             "ai_provider": cp.get("ai_provider"),
+            "internal": {
+                "screened": sum(int(n) for n in by_state.values()),
+                "delivered": int(by_state.get(dlv.DELIVERED, 0)),
+                "ready": int(by_state.get(dlv.READY, 0)),
+                "pending": int(by_state.get(dlv.PENDING, 0)),
+                "no_contact": int(by_state.get(dlv.NO_CONTACT, 0)),
+            },
         }
-        stats["progress"] = self._progress(stats)
+        stats["progress"] = self._progress(target, by_state, finished)
         stats["eta_seconds"] = self._eta_seconds(stats)
         return stats
 
-    def _progress(self, s: dict) -> dict:
-        """Progress from measurable work units; `None` percent means indeterminate."""
-        n = s["unique_leads"]
-        if not self._stage_done(Stage.DEDUPLICATION):
+    def _progress(self, target: int, by_state: dict, finished: bool) -> dict:
+        """Progress in units of the requested leads: delivered ones, or the share of the screening pool already
+        researched when that is further along (leads below the quality bar are delivered only at the end).
+        Expressed against the target so the pool's size is not revealed. `None` percent means indeterminate."""
+        if not self._stage_done(Stage.DEDUPLICATION) or target <= 0:
             return {"percent": None, "completed_units": 0, "total_units": None}
-        per_lead = 1 + int(bool(self.settings["enrichment"])) + int(bool(self.settings["ai_analysis"]))
-        total = n * per_lead
-        done = (
-            s["scored"]
-            + (s["enriched"] if self.settings["enrichment"] else 0)
-            + (s["analyzed"] if self.settings["ai_analysis"] else 0)
-        )
-        pct = round(100 * done / total, 1) if total else 100.0
-        return {"percent": pct, "completed_units": done, "total_units": total}
+        if finished:
+            return {"percent": 100.0, "completed_units": target, "total_units": target}
+        delivered = min(int(by_state.get(dlv.DELIVERED, 0)), target)
+        pool = sum(int(n) for n in by_state.values())
+        researched = pool - int(by_state.get(dlv.PENDING, 0))
+        share = researched / pool if pool else 0.0
+        done = min(target, max(delivered, int(target * share)))
+        pct = min(99.0, round(100 * done / target, 1))
+        return {"percent": pct, "completed_units": done, "total_units": target}
 
     def _eta_seconds(self, s: dict) -> int | None:
         """Rough time left: this run's measured pace, else recent runs' pace; `None` when neither is known yet.
@@ -578,13 +591,10 @@ class CampaignPipeline:
         final: CampaignStatus
         try:
             await self.check_control()
-            if not self._stage_done(Stage.DISCOVERY):
-                await self._set_status(CampaignStatus.DISCOVERING, Stage.DISCOVERY)
-                candidates = await self.stage_discovery()
-                await self.stage_persist_candidates(candidates)
-            if self.settings["enrichment"] and not self._stage_done(Stage.CONTACT_ENRICHMENT):
-                await self._set_status(CampaignStatus.ENRICHING, Stage.COMPANY_ENRICHMENT)
-                await self.stage_enrichment()
+            await self._discover_and_research()
+            if await self._should_expand():
+                await self._expand()
+                await self._discover_and_research()
             if self.settings["ai_analysis"] and not self._stage_done(Stage.AI_ANALYSIS):
                 await self._set_status(CampaignStatus.ANALYZING, Stage.AI_ANALYSIS)
                 await self.stage_analysis()
@@ -659,6 +669,54 @@ class CampaignPipeline:
         )
         await publish(self.campaign.id, {"type": "status", "status": final.value})
         return final
+
+    async def _discover_and_research(self) -> None:
+        if not self._stage_done(Stage.DISCOVERY):
+            await self._set_status(CampaignStatus.DISCOVERING, Stage.DISCOVERY)
+            candidates = await self.stage_discovery()
+            await self.stage_persist_candidates(candidates)
+        if not self.settings["enrichment"]:
+            await self._classify_listings()
+        elif not self._stage_done(Stage.CONTACT_ENRICHMENT):
+            await self._set_status(CampaignStatus.ENRICHING, Stage.COMPANY_ENRICHMENT)
+            await self.stage_enrichment()
+
+    async def _should_expand(self) -> bool:
+        """A "get more" run whose pool ran dry before what is owed: search once more, wider. A first run does not:
+        it already screened `max_companies`, so a second pass would mostly pay for the same listings again."""
+        cp = self.checkpoint
+        if not cp.get("more") or cp.get("expanded") or self.only_business is not None:
+            return False
+        if all(src.provider_key in USER_SOURCES for src in self.campaign.sources) and not self.campaign.is_demo:
+            return False  # the client's own list: searching it again finds nothing new
+        if await dlv.count_in(self.db, self.campaign.id, dlv.PENDING):
+            return False
+        owed = await self._outstanding()
+        return owed > 0 and await dlv.count_in(self.db, self.campaign.id, dlv.READY) < owed
+
+    async def _expand(self) -> None:
+        """Run discovery again with room for what is still owed: providers are asked for more results than last
+        time, and the ones already in this campaign are skipped when saved (stage_persist_candidates)."""
+        owed = await self._outstanding() - await dlv.count_in(self.db, self.campaign.id, dlv.READY)
+        screened = int(
+            await self.db.scalar(select(func.count()).where(CampaignLead.campaign_id == self.campaign.id)) or 0
+        )
+        more = dlv.screening_size(owed, self.settings.get("companies_per_target"))
+        self.settings["max_companies"] = min(screened + more, 1000)
+        self.campaign.settings = {**(self.campaign.settings or {}), "max_companies": self.settings["max_companies"]}
+        for src in self.campaign.sources:
+            if src.status == "done":
+                src.status = "pending"
+        redo = {
+            Stage.DISCOVERY.value,
+            Stage.NORMALIZATION.value,
+            Stage.DEDUPLICATION.value,
+            Stage.COMPANY_ENRICHMENT.value,
+            Stage.CONTACT_ENRICHMENT.value,
+        }
+        done = [x for x in self.checkpoint.get("completed_stages", []) if x not in redo]
+        self._set_checkpoint(expanded=True, completed_stages=done)
+        await self.db.commit()
 
     # ---------------------------------------------------------------- stages
 
@@ -856,7 +914,14 @@ class CampaignPipeline:
             business = None
             if group.keys:
                 business = await find_existing_business(self.db, ws, group.keys, group.domain)
-            pre_existing = business is not None
+            # Known to the client only if a campaign delivered it; one that was only screened is still new to them.
+            pre_existing = business is not None and bool(
+                await self.db.scalar(
+                    select(CampaignLead.id)
+                    .where(CampaignLead.business_id == business.id, CampaignLead.delivery == dlv.DELIVERED)
+                    .limit(1)
+                )
+            )
             if business is not None:
                 already_linked = await self.db.scalar(
                     select(CampaignLead.id).where(
@@ -866,7 +931,7 @@ class CampaignPipeline:
                 if already_linked:
                     removed += 1
                     continue
-                if self.settings["exclude_duplicates"]:
+                if self.settings["exclude_duplicates"] and pre_existing:
                     excluded_existing += 1
                     removed += 1
                     continue
@@ -920,7 +985,8 @@ class CampaignPipeline:
                             discovered_at=item.discovered_at,
                         )
                     )
-            if group.key in getattr(self, "_undecided_keys", set()):
+            undecided = group.key in getattr(self, "_undecided_keys", set())
+            if undecided:
                 undecided_ids.append(str(business.id))
             self.db.add(
                 CampaignLead(
@@ -929,6 +995,7 @@ class CampaignPipeline:
                     run_id=self.run.id,
                     discovered_via=c.source_provider,
                     pre_existing=pre_existing,
+                    promise=dlv.promise_score(group, undecided),
                 )
             )
             if c.is_demo and "demo_profile" in c.raw:
@@ -1025,7 +1092,7 @@ class CampaignPipeline:
         """A business the listing could not settle is judged on its own website and profiles before any credit is
         charged. Still unproven means not delivered and not charged: a wrong client costs the customer money."""
         undecided = self.checkpoint.get("undecided_businesses") or []
-        if str(business.id) not in undecided:
+        if str(business.id) not in undecided or lead.delivery == dlv.DELIVERED:
             return True
         ai = await self._people_ai()
         if ai is None:
@@ -1039,11 +1106,19 @@ class CampaignPipeline:
         if verdict == "match":
             return True
         self._wrong_kind += 1
-        if not lead.pre_existing:
+        await self._drop_lead(lead, business)
+        return False
+
+    async def _drop_lead(self, lead: CampaignLead, business: Business) -> None:
+        """Take a rejected lead out of this campaign. The business leaves the workspace too only when this
+        campaign brought it in and no other campaign holds it."""
+        others = await self.db.scalar(
+            select(func.count()).where(CampaignLead.business_id == business.id, CampaignLead.id != lead.id)
+        )
+        if not lead.pre_existing and not others:
             business.deleted_at = datetime.now(UTC)
         await self.db.delete(lead)
         await self.db.flush()
-        return False
 
     # ------------------------------------------------------------------ location (enrichment/location.py)
 
@@ -1112,7 +1187,7 @@ class CampaignPipeline:
         """Strict location rule: a discovered business stays only with evidence that it is in the campaign's
         place. Otherwise it leaves the campaign before decision makers are searched and before any credit is
         charged (a business this campaign created is removed from the workspace too)."""
-        if not self._location_matters({lead.discovered_via}):
+        if not self._location_matters({lead.discovered_via}) or lead.delivery == dlv.DELIVERED:
             return True
         verdict = await self._location_verdict(business, res)
         strict = self._place is not None and self._place.exact  # the place itself was located
@@ -1121,10 +1196,7 @@ class CampaignPipeline:
                 business.city = self.campaign.city
             return True
         self._out_of_place[verdict.status] = self._out_of_place.get(verdict.status, 0) + 1
-        if not lead.pre_existing:
-            business.deleted_at = datetime.now(UTC)
-        await self.db.delete(lead)
-        await self.db.flush()
+        await self._drop_lead(lead, business)
         return False
 
     async def _save_listing_contacts(self, business: Business, items: list[BusinessCandidate]) -> None:
@@ -1239,12 +1311,18 @@ class CampaignPipeline:
             return DemoSiteTransport(self.demo_profiles, self.campaign.country)
         return None
 
-    async def _pending_leads(self, flag: str) -> list[tuple[CampaignLead, Business]]:
+    async def _pending_leads(
+        self, flag: str, states: tuple[str, ...] = dlv.IN_PLAY
+    ) -> list[tuple[CampaignLead, Business]]:
+        """Leads of this campaign in one of `states` whose `flag` step is not done yet. Analysis and scoring only
+        spend on leads in play (reachable, or already delivered); never on the unresearched pool."""
         col = getattr(CampaignLead, flag)
         q = (
             select(CampaignLead, Business)
             .join(Business, Business.id == CampaignLead.business_id)
-            .where(CampaignLead.campaign_id == self.campaign.id, col.is_(False))
+            .where(
+                CampaignLead.campaign_id == self.campaign.id, col.is_(False), CampaignLead.delivery.in_(states)
+            )
             .order_by(CampaignLead.created_at)
         )
         if self.only_business is not None:
@@ -1252,24 +1330,63 @@ class CampaignPipeline:
         return list((await self.db.execute(q)).all())
 
     @staticmethod
-    def _research_rank(business: Business) -> int:
-        """Lower runs first: a website and published contacts are what make a lead quick and likely to pay off."""
-        return -(2 * bool(business.website_url) + bool(business.contact_count))
+    def _research_rank(row: tuple[CampaignLead, Business]) -> tuple[float, int]:
+        """Lower runs first: the most promising listing (delivery.promise_score), then a website and published
+        contacts, which make a lead quick and likely to pay off."""
+        lead, business = row
+        return (-float(lead.promise or 0), -(2 * bool(business.website_url) + bool(business.contact_count)))
+
+    async def _outstanding(self) -> int:
+        """Leads still owed to the client in this campaign (requested minus delivered)."""
+        delivered = await dlv.count_in(self.db, self.campaign.id, dlv.DELIVERED)
+        return max(0, int(self.settings["target_count"]) - delivered)
+
+    async def _research_room(self) -> int:
+        """How many more leads this run still has to bring in: what is owed, never more than the balance can pay
+        for. Stops the run at zero credits."""
+        owed = await self._outstanding()
+        if owed <= 0:
+            return 0
+        room = await self._credit_room()
+        return owed if room is None else min(owed, room)
+
+    async def _classify(self, lead: CampaignLead, business: Business) -> None:
+        """After research: reachable leads join the pool the client is served from; the rest are never shown."""
+        if lead.delivery == dlv.DELIVERED:
+            return
+        reachable = await credit_svc.has_usable_contact(self.db, business.id)
+        lead.delivery = dlv.READY if reachable else dlv.NO_CONTACT
+
+    async def _classify_listings(self) -> None:
+        """Enrichment off: listings are judged on the contacts they came with, most promising first, and each
+        reachable one is analysed, scored and delivered the same way as a researched one."""
+        rows = sorted(await self._pending_leads("enriched", (dlv.PENDING,)), key=self._research_rank)
+        for lead, business in rows:
+            await self.check_control()
+            if await self._research_room() <= 0:
+                break
+            await self._classify(lead, business)
+            await self.db.commit()
+            if lead.delivery == dlv.READY:
+                await self._finish_lead(lead, business)
 
     async def _note_first_ready(self) -> None:
         """Once per campaign: the first leads are usable while the rest are still being researched."""
         if self.campaign.is_demo or self.only_business is not None or self.checkpoint.get("first_ready_sent"):
             return
         stats = await self.compute_stats()
-        if stats["ready"] < FIRST_READY_LEADS or stats["unique_leads"] - stats["ready"] < FIRST_READY_MIN_LEFT:
+        if stats["ready"] < FIRST_READY_LEADS or stats["target"] - stats["ready"] < FIRST_READY_MIN_LEFT:
             return
         self._set_checkpoint(first_ready_sent=True)
         await campaign_first_ready(self.db, self.campaign, stats["ready"])
         await self.db.commit()
 
     async def stage_enrichment(self) -> None:
-        # Stable sort: equally ranked leads keep their discovery order.
-        leads = sorted(await self._pending_leads("enriched"), key=lambda row: self._research_rank(row[1]))
+        # Stable sort: equally ranked leads keep their discovery order. Delivered leads come back here only when a
+        # retry reset them; they are re-researched but stay delivered.
+        leads = sorted(
+            await self._pending_leads("enriched", (dlv.PENDING, dlv.DELIVERED)), key=self._research_rank
+        )
         transport = self._site_transport()
         conc = max(1, min(int(self.settings["concurrency"]), 10))
         hunter_ctx = None
@@ -1422,8 +1539,14 @@ class CampaignPipeline:
         i = 0
         while i < len(leads):
             await self.check_control()
-            room = await self._credit_room()  # never research more new leads than the balance can pay for
-            size = conc if room is None else min(conc, room)
+            # Research only until what is owed has been delivered; the rest stays PENDING (never researched,
+            # never shown, never charged) for a later "get more".
+            need = await self._research_room()
+            if need <= 0:  # only delivered leads reset by a retry are left to redo
+                leads = leads[:i] + [row for row in leads[i:] if row[0].delivery == dlv.DELIVERED]
+                if i >= len(leads):
+                    break
+            size = min(conc, need) if need > 0 else conc
             batch = leads[i : i + size]
             i += size
             await self.push_progress(
@@ -1437,7 +1560,7 @@ class CampaignPipeline:
                     lead.processing_error = f"enrichment: {type(res).__name__}: {res}"[:500]
                     if not await self._keep_kind(lead, business, None):
                         continue
-                    await self._charge_lead(lead, business)  # listing contacts are still delivered
+                    await self._classify(lead, business)  # its listing contacts may still reach it
                     lead.enriched = True
                     await self.event(
                         Stage.COMPANY_ENRICHMENT,
@@ -1480,10 +1603,13 @@ class CampaignPipeline:
                 if not self.campaign.is_demo and get_settings().email_mx_check:
                     await self._mx_check(business)
                 await self._refresh_contact_flags(business)
-                await self._charge_lead(lead, business)
+                await self._classify(lead, business)
                 lead.enriched = True
             await self.db.commit()
-            await self._note_first_ready()
+            for lead, business in batch:
+                if lead in self.db and lead.delivery == dlv.READY and business.deleted_at is None:  # not dropped
+                    await self.check_control()
+                    await self._finish_lead(lead, business)
 
     async def _people_ai(self) -> AIService | None:
         if self._ai_for_people is False:
@@ -1611,6 +1737,7 @@ class CampaignPipeline:
                     await self._paid_contact(business, dm)
                 if dm.has_direct_contact:
                     break
+        await self._truecaller(business, [dm for dm, _ in verified])
         for dm, verdict in verified:
             await self._save_person(business, dm, sets, verdict)
         self._people_found += 1
@@ -1835,6 +1962,42 @@ class CampaignPipeline:
                 log.info("people finder failed", extra={"provider": key, "error": str(exc)[:200]})
             except httpx.HTTPError as exc:
                 log.info("people finder failed", extra={"provider": key, "error": str(exc)[:200]})
+
+    async def _truecaller(self, business: Business, people: list[DecisionMaker]) -> None:
+        """Truecaller caller ID (enrichment/truecaller.py), when connected: confirm the people's phones by the
+        name registered to them, and give a business mobile line to the decision maker it is registered to."""
+        if self.campaign.is_demo or "truecaller" in self._finder_off:
+            return
+        ws = self.campaign.workspace_id
+        if self._caller_id is False:
+            self._caller_id = None
+            state = await provider_svc.provider_state(self.db, ws, "truecaller")
+            if state.status == ProviderStatus.CONNECTED:
+                ctx = await provider_svc.build_context(self.db, ws, "truecaller", self.campaign.id)
+                limit = get_settings().truecaller_daily_limit
+                self._caller_id = truecaller.TruecallerCheck(ctx, lambda: take_quota(ws, "truecaller", limit))
+        check = self._caller_id
+        if not isinstance(check, truecaller.TruecallerCheck):
+            return
+        try:
+            for dm in people:
+                await check.confirm(dm)
+            lines = sorted(v for v in await self._business_lines(business) if v.startswith("+"))
+            await check.claim(people, lines, business.country, get_settings().truecaller_lines_per_business)
+        except truecaller.DailyLimitReached:
+            self._finder_off.add("truecaller")
+            await self._finder_event("truecaller", "people_finder_rate_limited", "Truecaller daily limit reached")
+        except RateLimited:
+            self._finder_off.add("truecaller")
+            await provider_svc.mark_rate_limited(ws, "truecaller", 600)
+            await self._finder_event("truecaller", "people_finder_rate_limited", "Truecaller rate limited")
+        except ProviderError as exc:
+            if exc.status_code in (401, 403) or not exc.retryable:
+                self._finder_off.add("truecaller")
+                await self._finder_event("truecaller", "people_finder_error", f"truecaller: {exc}")
+            log.info("truecaller failed", extra={"error": str(exc)[:200]})
+        except httpx.HTTPError as exc:
+            log.info("truecaller failed", extra={"error": str(exc)[:200]})
 
     async def _apollo_people(self, business: Business, roles: tuple[str, ...]) -> list[DecisionMaker]:
         finders = dict(await self._people_finders())
@@ -2489,8 +2652,10 @@ class CampaignPipeline:
             evidence.append(item)
         return evidence
 
-    async def stage_analysis(self) -> None:
-        leads = await self._pending_leads("analyzed")
+    async def _analysis_ctx(self) -> dict[str, Any]:
+        """AI service, mode, target and seller context: built once per run."""
+        if self._an_ctx is not None:
+            return self._an_ctx
         creds = {}
         for key in AI_PROVIDERS:
             c, _ = await provider_svc.credentials_for(self.db, self.campaign.workspace_id, key)
@@ -2522,90 +2687,102 @@ class CampaignPipeline:
             select(WorkspaceProfile).where(WorkspaceProfile.workspace_id == self.campaign.workspace_id)
         )
         seller = seller_context(profile, list(self.campaign.services or [])) if profile else {}
+        self._an_ctx = {"ai": ai, "mode": mode, "target": target, "seller": seller}
+        return self._an_ctx
+
+    async def _analyze_one(self, lead: CampaignLead, business: Business) -> None:
+        ctx = await self._analysis_ctx()
+        ai, mode, target, seller = ctx["ai"], ctx["mode"], ctx["target"], ctx["seller"]
+        evidence = await self._evidence_for(business)
+        biz = {
+            "name": business.name,
+            "website": business.website_url,
+            "industry": business.industry,
+            "city": business.city,
+            "country": business.country,
+            "description": business.description,
+        }
+        await self.push_progress(
+            activity=f"Analyzing {business.name}", provider=mode, activity_t=("analyzing", {"name": business.name})
+        )
+        usage = {"provider": mode, "model": None, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
+        analysis: BusinessAnalysis
+        try:
+            if mode in AI_PROVIDERS:
+                result = await ai.analyze_business(business=biz, evidence=evidence, target=target, seller=seller)
+                analysis = result.output
+                usage = {
+                    "provider": result.provider,
+                    "model": result.model,
+                    "input_tokens": result.input_tokens,
+                    "output_tokens": result.output_tokens,
+                    "cost_usd": result.cost_usd,
+                }
+            else:
+                analysis = heuristic_analysis(business=biz, evidence=evidence, target=target, seller=seller)
+        except (AIUnavailable, AIRefused) as exc:
+            lead.processing_error = f"analysis: {exc}"[:500]
+            analysis = heuristic_analysis(business=biz, evidence=evidence, target=target, seller=seller)
+            usage["provider"] = "heuristic"
+            await self.event(
+                Stage.AI_ANALYSIS,
+                "analysis_fallback",
+                f"AI analysis unavailable for {business.name}: {exc}. Rule-based result stored.",
+                level="warning",
+                t="analysis_fallback",
+                p={"name": business.name, "error": str(exc)},
+            )
+        except Exception as exc:  # provider/network errors: isolate per lead
+            lead.processing_error = f"analysis: {type(exc).__name__}: {exc}"[:500]
+            lead.analyzed = True
+            await self.event(
+                Stage.AI_ANALYSIS,
+                "lead_failed",
+                f"Analysis failed for {business.name}: {exc}",
+                level="error",
+                t="analysis_failed",
+                p={"name": business.name, "error": str(exc)},
+            )
+            await self.db.commit()
+            return
+        ev_by_id = {e["id"]: e for e in evidence}
+        self.db.add(
+            LeadAssessment(
+                business_id=business.id,
+                campaign_id=self.campaign.id,
+                summary=analysis.business_summary,
+                observed_signals=[s.model_dump() for s in analysis.observed_signals],
+                hypotheses=[h.model_dump() for h in analysis.hypotheses],
+                potential_problems=analysis.potential_problems,
+                evidence_links=[
+                    {"id": i, "url": ev_by_id[i].get("url"), "title": ev_by_id[i].get("title")}
+                    for i in sorted({i for s in analysis.observed_signals for i in s.evidence_ids})
+                    if i in ev_by_id
+                ],
+                recommended_services=[r.model_dump() for r in analysis.recommended_services],
+                opportunity=analysis.opportunity,
+                suggested_pitch=analysis.suggested_pitch,
+                unknowns=analysis.unknowns,
+                confidence=analysis.confidence,
+                industry_fit=analysis.industry_fit,
+                characteristics_fit=analysis.characteristics_fit,
+                **usage,
+            )
+        )
+        business.recommended_service = (
+            analysis.recommended_services[0].service if analysis.recommended_services else None
+        )
+        business.last_analyzed_at = datetime.now(UTC)
+        lead.analyzed = True
+        await self.db.commit()
+
+    async def stage_analysis(self) -> None:
+        await self.check_control()  # most leads were analysed as they were researched: honour a pause here too
+        leads = await self._pending_leads("analyzed")
+        mode = (await self._analysis_ctx())["mode"]
         for lead, business in leads:
             await self.check_control()
-            evidence = await self._evidence_for(business)
-            biz = {
-                "name": business.name,
-                "website": business.website_url,
-                "industry": business.industry,
-                "city": business.city,
-                "country": business.country,
-                "description": business.description,
-            }
-            await self.push_progress(
-                activity=f"Analyzing {business.name}", provider=mode, activity_t=("analyzing", {"name": business.name})
-            )
-            usage = {"provider": mode, "model": None, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
-            analysis: BusinessAnalysis
-            try:
-                if mode in AI_PROVIDERS:
-                    result = await ai.analyze_business(business=biz, evidence=evidence, target=target, seller=seller)
-                    analysis = result.output
-                    usage = {
-                        "provider": result.provider,
-                        "model": result.model,
-                        "input_tokens": result.input_tokens,
-                        "output_tokens": result.output_tokens,
-                        "cost_usd": result.cost_usd,
-                    }
-                else:
-                    analysis = heuristic_analysis(business=biz, evidence=evidence, target=target, seller=seller)
-            except (AIUnavailable, AIRefused) as exc:
-                lead.processing_error = f"analysis: {exc}"[:500]
-                analysis = heuristic_analysis(business=biz, evidence=evidence, target=target, seller=seller)
-                usage["provider"] = "heuristic"
-                await self.event(
-                    Stage.AI_ANALYSIS,
-                    "analysis_fallback",
-                    f"AI analysis unavailable for {business.name}: {exc}. Rule-based result stored.",
-                    level="warning",
-                    t="analysis_fallback",
-                    p={"name": business.name, "error": str(exc)},
-                )
-            except Exception as exc:  # provider/network errors: isolate per lead
-                lead.processing_error = f"analysis: {type(exc).__name__}: {exc}"[:500]
-                lead.analyzed = True
-                await self.event(
-                    Stage.AI_ANALYSIS,
-                    "lead_failed",
-                    f"Analysis failed for {business.name}: {exc}",
-                    level="error",
-                    t="analysis_failed",
-                    p={"name": business.name, "error": str(exc)},
-                )
-                await self.db.commit()
-                continue
-            ev_by_id = {e["id"]: e for e in evidence}
-            self.db.add(
-                LeadAssessment(
-                    business_id=business.id,
-                    campaign_id=self.campaign.id,
-                    summary=analysis.business_summary,
-                    observed_signals=[s.model_dump() for s in analysis.observed_signals],
-                    hypotheses=[h.model_dump() for h in analysis.hypotheses],
-                    potential_problems=analysis.potential_problems,
-                    evidence_links=[
-                        {"id": i, "url": ev_by_id[i].get("url"), "title": ev_by_id[i].get("title")}
-                        for i in sorted({i for s in analysis.observed_signals for i in s.evidence_ids})
-                        if i in ev_by_id
-                    ],
-                    recommended_services=[r.model_dump() for r in analysis.recommended_services],
-                    opportunity=analysis.opportunity,
-                    suggested_pitch=analysis.suggested_pitch,
-                    unknowns=analysis.unknowns,
-                    confidence=analysis.confidence,
-                    industry_fit=analysis.industry_fit,
-                    characteristics_fit=analysis.characteristics_fit,
-                    **usage,
-                )
-            )
-            business.recommended_service = (
-                analysis.recommended_services[0].service if analysis.recommended_services else None
-            )
-            business.last_analyzed_at = datetime.now(UTC)
-            lead.analyzed = True
-            await self.db.commit()
+            await self._analyze_one(lead, business)
         if self.only_business is not None:  # one lead: the campaign's own stage state is untouched
             return
         await self._complete_stage(Stage.AI_ANALYSIS)
@@ -2614,112 +2791,137 @@ class CampaignPipeline:
         )
         await self.push_progress(force=True)
 
-    async def stage_scoring(self) -> None:
-        leads = await self._pending_leads("scored")
+    async def _score_one(self, lead: CampaignLead, business: Business) -> None:
         ws_settings = (self.workspace.settings if self.workspace else {}) or {}
         weights = ws_settings.get("scoring_weights")
         thresholds = ws_settings.get("scoring_thresholds")
         min_score = float(self.settings["min_score"])
+        assessment = await self.db.scalar(
+            select(LeadAssessment)
+            .where(LeadAssessment.business_id == business.id)
+            .order_by(LeadAssessment.created_at.desc())
+            .limit(1)
+        )
+        contacts = (
+            await self.db.scalars(
+                select(BusinessContact).where(
+                    BusinessContact.business_id == business.id, BusinessContact.is_suppressed.is_(False)
+                )
+            )
+        ).all()
+        summary = ContactSummary()
+        deciders = {
+            c.person_name
+            for c in contacts
+            if c.type == ContactType.PERSON and c.verification_status == VerificationStatus.VERIFIED
+        }
+        summary.verified_decision_maker = bool(deciders)
+        summary.decision_maker_direct = any(
+            c.person_name in deciders
+            and c.type in (ContactType.EMAIL, ContactType.PHONE, ContactType.WHATSAPP)
+            and c.verification_status != VerificationStatus.INVALID
+            for c in contacts
+        )
+        for c in contacts:
+            if c.verification_status == VerificationStatus.INVALID:
+                continue
+            if (
+                c.type in (ContactType.EMAIL, ContactType.PHONE)
+                and c.verification_status == VerificationStatus.VERIFIED
+            ):
+                summary.verified_direct += 1
+            elif c.type == ContactType.EMAIL and c.subtype not in ("individual",):
+                summary.discovered_role_email += 1
+            elif c.type in (ContactType.PHONE, ContactType.WHATSAPP):
+                summary.discovered_phone_or_whatsapp += 1
+            elif c.type in (ContactType.CONTACT_PAGE, ContactType.SOCIAL):
+                summary.indirect_only += 1
+        ev = (
+            await self.db.execute(
+                select(BusinessEvidence.kind, BusinessEvidence.signal_key, BusinessEvidence.observed).where(
+                    BusinessEvidence.business_id == business.id
+                )
+            )
+        ).all()
+        pages = sum(1 for k, _, _ in ev if k == "page")
+        signals = sum(1 for k, key, o in ev if k == "signal" and o and key not in BASELINE_SIGNALS)
+        external = sum(1 for k, _, o in ev if k in EXTERNAL_EVIDENCE_KINDS and o)
+        recommended = [r["service"] for r in (assessment.recommended_services if assessment else [])]
+        result = score_lead(
+            ScoringInput(
+                industry_matches_target=(business.industry == self.campaign.industry),
+                ai_industry_fit=assessment.industry_fit if assessment else None,
+                recommended_services=recommended,
+                wanted_services=list(self.campaign.services or []),
+                contacts=summary,
+                observed_signal_count=signals,
+                pages_inspected=pages,
+                assessment_confidence=assessment.confidence if assessment else None,
+                characteristics_fit=assessment.characteristics_fit if assessment else None,
+                has_target_characteristics=bool(self.campaign.characteristics),
+                last_enriched_at=business.last_enriched_at,
+                website_reachable=pages > 0,
+                external_observations=external,
+            ),
+            weights,
+            thresholds,
+        )
+        self.db.add(
+            LeadScore(
+                business_id=business.id,
+                campaign_id=self.campaign.id,
+                assessment_id=assessment.id if assessment else None,
+                total=result.total,
+                priority=result.priority,
+                factors=result.factors,
+                weights=result.weights,
+                explanation=result.explanation,
+                scoring_version=result.version,
+            )
+        )
+        lead.score = result.total
+        lead.priority = result.priority
+        was_qualified = bool(lead.qualified)
+        lead.qualified = result.total >= min_score and result.priority != Priority.NEEDS_REVIEW
+        lead.scored = True
+        business.latest_score = result.total
+        business.latest_priority = result.priority
+        if lead.qualified and not was_qualified and lead.delivery == dlv.DELIVERED:
+            # A re-analysed delivered lead; new leads are announced when delivered (delivery.deliver).
+            await webhook_svc.lead_qualified(self.db, business)
+        await self.db.commit()
+        await self.push_progress(
+            activity=f"Scored {business.name}: {result.total}",
+            activity_t=("scored", {"name": business.name, "score": result.total}),
+        )
+
+    async def _finish_lead(self, lead: CampaignLead, business: Business) -> None:
+        """Analyse and score one researched, reachable lead; deliver it at once if it passes the quality bar.
+
+        Leads below the bar stay READY (reserve): not shown, not charged. The end of the run tops up
+        any shortfall from the best of them (stage_delivery).
+        """
+        if self.settings.get("ai_analysis", True) and not lead.analyzed:
+            await self._analyze_one(lead, business)
+        if not lead.scored:
+            await self._score_one(lead, business)
+        if not lead.qualified or lead.delivery != dlv.READY or await self._outstanding() <= 0:
+            return
+        _, out_of_credits = await dlv.deliver_lead(self.db, self.campaign, lead.id)
+        if out_of_credits:
+            raise StopRun("Credits exhausted", CampaignStatus.PARTIALLY_COMPLETED, "credits_exhausted")
+        await self._note_first_ready()
+        await self.push_progress(force=True)
+
+    async def stage_scoring(self) -> None:
+        await self.check_control()
+        leads = await self._pending_leads("scored")
         for lead, business in leads:
             await self.check_control()
-            # Leads that skipped enrichment (enrichment off) still deliver their listing contacts.
-            await self._charge_lead(lead, business)
-            assessment = await self.db.scalar(
-                select(LeadAssessment)
-                .where(LeadAssessment.business_id == business.id)
-                .order_by(LeadAssessment.created_at.desc())
-                .limit(1)
-            )
-            contacts = (
-                await self.db.scalars(
-                    select(BusinessContact).where(
-                        BusinessContact.business_id == business.id, BusinessContact.is_suppressed.is_(False)
-                    )
-                )
-            ).all()
-            summary = ContactSummary()
-            deciders = {
-                c.person_name
-                for c in contacts
-                if c.type == ContactType.PERSON and c.verification_status == VerificationStatus.VERIFIED
-            }
-            summary.verified_decision_maker = bool(deciders)
-            summary.decision_maker_direct = any(
-                c.person_name in deciders
-                and c.type in (ContactType.EMAIL, ContactType.PHONE, ContactType.WHATSAPP)
-                and c.verification_status != VerificationStatus.INVALID
-                for c in contacts
-            )
-            for c in contacts:
-                if c.verification_status == VerificationStatus.INVALID:
-                    continue
-                if (
-                    c.type in (ContactType.EMAIL, ContactType.PHONE)
-                    and c.verification_status == VerificationStatus.VERIFIED
-                ):
-                    summary.verified_direct += 1
-                elif c.type == ContactType.EMAIL and c.subtype not in ("individual",):
-                    summary.discovered_role_email += 1
-                elif c.type in (ContactType.PHONE, ContactType.WHATSAPP):
-                    summary.discovered_phone_or_whatsapp += 1
-                elif c.type in (ContactType.CONTACT_PAGE, ContactType.SOCIAL):
-                    summary.indirect_only += 1
-            ev = (
-                await self.db.execute(
-                    select(BusinessEvidence.kind, BusinessEvidence.signal_key, BusinessEvidence.observed).where(
-                        BusinessEvidence.business_id == business.id
-                    )
-                )
-            ).all()
-            pages = sum(1 for k, _, _ in ev if k == "page")
-            signals = sum(1 for k, key, o in ev if k == "signal" and o and key not in BASELINE_SIGNALS)
-            external = sum(1 for k, _, o in ev if k in EXTERNAL_EVIDENCE_KINDS and o)
-            recommended = [r["service"] for r in (assessment.recommended_services if assessment else [])]
-            result = score_lead(
-                ScoringInput(
-                    industry_matches_target=(business.industry == self.campaign.industry),
-                    ai_industry_fit=assessment.industry_fit if assessment else None,
-                    recommended_services=recommended,
-                    wanted_services=list(self.campaign.services or []),
-                    contacts=summary,
-                    observed_signal_count=signals,
-                    pages_inspected=pages,
-                    assessment_confidence=assessment.confidence if assessment else None,
-                    characteristics_fit=assessment.characteristics_fit if assessment else None,
-                    has_target_characteristics=bool(self.campaign.characteristics),
-                    last_enriched_at=business.last_enriched_at,
-                    website_reachable=pages > 0,
-                    external_observations=external,
-                ),
-                weights,
-                thresholds,
-            )
-            self.db.add(
-                LeadScore(
-                    business_id=business.id,
-                    campaign_id=self.campaign.id,
-                    assessment_id=assessment.id if assessment else None,
-                    total=result.total,
-                    priority=result.priority,
-                    factors=result.factors,
-                    weights=result.weights,
-                    explanation=result.explanation,
-                    scoring_version=result.version,
-                )
-            )
-            lead.score = result.total
-            lead.priority = result.priority
-            lead.qualified = result.total >= min_score and result.priority != Priority.NEEDS_REVIEW
-            lead.scored = True
-            business.latest_score = result.total
-            business.latest_priority = result.priority
-            await self.db.commit()
-            await self.push_progress(
-                activity=f"Scored {business.name}: {result.total}",
-                activity_t=("scored", {"name": business.name, "score": result.total}),
-            )
+            await self._score_one(lead, business)
         if self.only_business is not None:
             return
+        await self.stage_delivery()
         await self._complete_stage(Stage.LEAD_SCORING)
         stats = await self.compute_stats()
         await self.event(
@@ -2729,6 +2931,23 @@ class CampaignPipeline:
             t="scoring_done",
             p={"qualified": stats["qualified"], "total": stats["unique_leads"], "target": stats["target"]},
         )
+
+    async def stage_delivery(self) -> None:
+        """Hand the client what is owed: the best READY leads by final score, charged one by one."""
+        owed = await self._outstanding()
+        _, out_of_credits = await dlv.deliver(self.db, self.campaign, owed)
+        if out_of_credits:
+            raise StopRun("Credits exhausted", CampaignStatus.PARTIALLY_COMPLETED, "credits_exhausted")
+        short = await self._outstanding()
+        if short:
+            target = int(self.settings["target_count"])
+            await self.event(
+                Stage.LEAD_SCORING,
+                "fewer_found",
+                f"{target - short} of the {target} requested leads found; no more matching businesses were reachable",
+                t="fewer_found",
+                p={"found": target - short, "target": target},
+            )
 
 
 async def start_new_run(db: AsyncSession, campaign: Campaign, celery_task_id: str | None = None) -> CampaignRun:
@@ -2790,4 +3009,10 @@ async def execute_campaign(
             await db.commit()
         except Exception:  # noqa: BLE001
             log.exception("queueing completion notifications failed")
+        try:
+            await webhook_svc.campaign_finished(db, campaign, run.id)  # own endpoints only, once per run
+            await db.commit()
+        except Exception:  # noqa: BLE001 - an integration must not change the campaign outcome
+            await db.rollback()
+            log.exception("queueing the campaign.finished webhook failed")
     return status

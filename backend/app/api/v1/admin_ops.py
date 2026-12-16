@@ -27,7 +27,7 @@ from app.services.exports import rows_to_csv
 router = APIRouter(prefix="/admin", tags=["admin"])
 
 STALL_MINUTES = 15  # no event and no run update for this long while "running" = stuck
-FAILED_DAYS = 30
+FAILED_DAYS = 7  # the overview count, the chip and the list all use this window
 IMPERSONATION_MINUTES = 30
 
 
@@ -55,6 +55,23 @@ async def _workspaces(db: DB, ids: set[uuid.UUID]) -> dict[uuid.UUID, tuple[str,
     for wid, email in owners:
         owner.setdefault(wid, email)
     return {i: (names.get(i, ""), owner.get(i)) for i in ids}
+
+
+async def _owner_ids(db: DB, ids: set[uuid.UUID]) -> dict[uuid.UUID, uuid.UUID]:
+    """Workspace id -> its first owner's user id (for "view as customer" from a campaign row)."""
+    if not ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(WorkspaceMember.workspace_id, WorkspaceMember.user_id)
+            .where(WorkspaceMember.workspace_id.in_(ids), WorkspaceMember.role == Role.OWNER)
+            .order_by(WorkspaceMember.created_at)
+        )
+    ).all()
+    out: dict[uuid.UUID, uuid.UUID] = {}
+    for wid, uid in rows:
+        out.setdefault(wid, uid)
+    return out
 
 
 # ---------------------------------------------------------------- activity log
@@ -152,6 +169,7 @@ class HealthRow(BaseModel):
     workspace_id: uuid.UUID
     workspace_name: str
     owner_email: str | None
+    owner_id: uuid.UUID | None = None
     run_number: int | None
     started_at: datetime | None
     last_activity_at: datetime | None
@@ -170,20 +188,22 @@ def _stall_cutoff() -> datetime:
     return datetime.now(UTC) - timedelta(minutes=STALL_MINUTES)
 
 
+def _failed_where() -> list:
+    """One definition of "failed" so the overview count matches the list it opens."""
+    return [
+        Campaign.deleted_at.is_(None),
+        Campaign.is_demo.is_(False),
+        Campaign.status.in_([CampaignStatus.FAILED, CampaignStatus.PARTIALLY_COMPLETED]),
+        Campaign.updated_at >= datetime.now(UTC) - timedelta(days=FAILED_DAYS),
+    ]
+
+
 async def health_summary(db: DB) -> HealthSummary:
     live = [Campaign.deleted_at.is_(None), Campaign.is_demo.is_(False)]
     running = await db.scalar(
         select(func.count()).select_from(Campaign).where(*live, Campaign.status.in_([s.value for s in ACTIVE_STATUSES]))
     )
-    failed = await db.scalar(
-        select(func.count())
-        .select_from(Campaign)
-        .where(
-            *live,
-            Campaign.status == CampaignStatus.FAILED,
-            Campaign.updated_at >= datetime.now(UTC) - timedelta(days=7),
-        )
-    )
+    failed = await db.scalar(select(func.count()).select_from(Campaign).where(*_failed_where()))
     stuck = {c for _, c in await svc.stalled_runs(db, _stall_cutoff())}
     return HealthSummary(stuck=len(stuck), running=int(running or 0), failed_7d=int(failed or 0))
 
@@ -208,11 +228,7 @@ async def campaigns_health(
     elif kind == "running":
         where += [Campaign.status.in_([s.value for s in ACTIVE_STATUSES]), Campaign.is_demo.is_(False)]
     else:
-        where += [
-            Campaign.status.in_([CampaignStatus.FAILED, CampaignStatus.PARTIALLY_COMPLETED]),
-            Campaign.updated_at >= datetime.now(UTC) - timedelta(days=FAILED_DAYS),
-            Campaign.is_demo.is_(False),
-        ]
+        where = _failed_where()
     total = await db.scalar(select(func.count()).select_from(Campaign).where(*where))
     campaigns = (
         await db.scalars(
@@ -245,6 +261,7 @@ async def campaigns_health(
         ).all()
     }
     workspaces = await _workspaces(db, {c.workspace_id for c in campaigns})
+    owner_ids = await _owner_ids(db, {c.workspace_id for c in campaigns})
     items = [
         HealthRow(
             id=c.id,
@@ -255,6 +272,7 @@ async def campaigns_health(
             workspace_id=c.workspace_id,
             workspace_name=workspaces.get(c.workspace_id, ("", None))[0],
             owner_email=workspaces.get(c.workspace_id, ("", None))[1],
+            owner_id=owner_ids.get(c.workspace_id),
             run_number=runs.get(c.id),
             started_at=c.started_at,
             last_activity_at=events.get(c.id) or c.updated_at,

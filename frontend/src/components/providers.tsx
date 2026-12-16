@@ -5,6 +5,7 @@ import { ThemeProvider } from "next-themes";
 import { useState } from "react";
 import { Toaster } from "sonner";
 
+import { ConfirmProvider } from "@/components/ui/confirm";
 import { I18nProvider } from "@/i18n/provider";
 import { ApiError } from "@/lib/api";
 
@@ -22,10 +23,10 @@ export function Providers({ children }: { children: React.ReactNode }) {
       }),
   );
   return (
-    <ThemeProvider attribute="class" defaultTheme="light" enableSystem={false} disableTransitionOnChange>
+    <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false} disableTransitionOnChange>
       <I18nProvider>
         <QueryClientProvider client={client}>
-          {children}
+          <ConfirmProvider>{children}</ConfirmProvider>
           <Toaster richColors position="top-center" closeButton />
         </QueryClientProvider>
       </I18nProvider>

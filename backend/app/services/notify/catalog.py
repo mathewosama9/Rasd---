@@ -36,8 +36,14 @@ KINDS: dict[str, Kind] = {
         Kind("campaign_failed", "campaigns", _ALL),
         # No email: campaign_completed follows shortly, and one search should not send two emails.
         Kind("campaign_first_ready", "campaigns", _APP_TG),
+        # One a day per workspace, however many leads are due (services/notify/scheduled.py follow_up_reminders).
+        Kind("follow_up_due", "campaigns", _APP_TG),
+        # A recurring search finished one cycle (services/schedules.py): only the clients new to the workspace count.
+        Kind("schedule_cycle_done", "campaigns", _ALL),
         Kind("credits_low", "billing", _ALL),
         Kind("credits_exhausted", "billing", _ALL),
+        # A recurring search stopped because credits or the trial ran out; sent once, it waits for "Reactivate".
+        Kind("schedule_paused", "billing", _ALL),
         Kind("credits_added", "billing", _ALL),
         Kind("payment_succeeded", "billing", _ALL),
         Kind("payment_failed", "billing", _ALL),
@@ -51,6 +57,8 @@ KINDS: dict[str, Kind] = {
         Kind("account_approved", "account", _ALL, mandatory=True),
         Kind("account_rejected", "account", (NotifyChannel.EMAIL,), mandatory=True),
         Kind("telegram_linked", "account", _ALL),
+        # An integration URL kept failing and was switched off (services/webhooks.py): the CRM stopped receiving.
+        Kind("webhook_disabled", "account", _ALL),
         Kind("announcement", "news", _ALL),
         Kind("marketing", "news", (NotifyChannel.IN_APP, NotifyChannel.EMAIL)),
         Kind("admin_new_user", "admin", _APP_TG, admin=True),
