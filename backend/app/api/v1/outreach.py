@@ -1,5 +1,5 @@
 """Outreach: log a WhatsApp message, reply or call; send one email from the customer's own mailbox; follow-ups due;
-and the sending-mailbox settings. Nothing is ever sent in bulk or automatically."""
+and the sending-mailbox settings. Automatic sending (a campaign in auto mode) lives in services/drafts.py."""
 
 import uuid
 from typing import Literal
@@ -10,12 +10,12 @@ from pydantic import BaseModel, EmailStr, Field
 from app.api.deps import DB, CurrentPrincipal, audit, require_role
 from app.core.errors import AppError
 from app.core.ratelimit import enforce
-from app.models.enums import ContactType, Role
+from app.models.enums import Role
 from app.schemas.common import Message, Page
 from app.schemas.lead import ActivityOut, LeadRow
+from app.services import drafts as drafts_svc
 from app.services import outreach as svc
 from app.services import outreach_mail as mail
-from app.services import webhooks as webhook_svc
 from app.services.leads import LeadFilters, get_business, paged_leads
 from app.services.suppression import business_is_suppressed, contact_is_suppressed, suppression_sets
 
@@ -68,6 +68,18 @@ class MailboxOut(BaseModel):
     from_name: str
     from_email: str
     password_set: bool
+    verified: bool = False  # a test message went through since the settings last changed
+    paused: str | None = None  # automatic sending stopped ("auth": the mailbox refused our login)
+    sent_today: int = 0
+    daily_limit: int = 0
+
+
+async def _mailbox_out(db, workspace_id: uuid.UUID, creds: dict[str, str]) -> MailboxOut:  # noqa: ANN001
+    return MailboxOut(
+        **mail.public_view(creds),
+        sent_today=await mail.sent_today(db, workspace_id),
+        daily_limit=await mail.daily_limit(db),
+    )
 
 
 def _out(activity, business) -> OutreachOut:  # noqa: ANN001
@@ -77,16 +89,6 @@ def _out(activity, business) -> OutreachOut:  # noqa: ANN001
         follow_up_at=business.follow_up_at.isoformat() if business.follow_up_at else None,
         last_contacted_at=business.last_contacted_at.isoformat() if business.last_contacted_at else None,
     )
-
-
-async def _emit(db, b, old_status: str, kind: str, payload: dict) -> None:  # noqa: ANN001
-    """The workspace's integrations: outreach.sent for a message, then the status move it caused (if any)."""
-    if kind in (svc.SENT_WHATSAPP, svc.SENT_EMAIL):
-        extra = {"channel": payload["channel"], "to": payload.get("to")}
-        if payload.get("subject"):
-            extra["subject"] = payload["subject"]
-        await webhook_svc.emit_lead(db, b, webhook_svc.OUTREACH_SENT, extra)
-    await webhook_svc.status_changed(db, b, old_status, b.crm_status, "outreach")
 
 
 def _refuse(message: str, code: str) -> AppError:
@@ -118,7 +120,7 @@ async def log_outreach(lead_id: uuid.UUID, body: LogIn, p: CurrentPrincipal, db:
         days = None if body.type == svc.REPLIED else svc.DEFAULT_FOLLOW_UP_DAYS
     old_status = b.crm_status
     activity = svc.record(db, b, p.user.id, body.type, payload, follow_up_days=days)
-    await _emit(db, b, old_status, body.type, payload)
+    await drafts_svc.emit(db, b, old_status, body.type, payload)
     await db.commit()
     await db.refresh(activity)
     return _out(activity, b)
@@ -127,44 +129,14 @@ async def log_outreach(lead_id: uuid.UUID, body: LogIn, p: CurrentPrincipal, db:
 @lead_router.post("/{lead_id}/outreach/email", response_model=OutreachOut, status_code=201,
                   dependencies=[require_role(Role.ANALYST)])
 async def send_outreach_email(lead_id: uuid.UUID, body: EmailIn, p: CurrentPrincipal, db: DB) -> OutreachOut:
-    """Send one email to one contact of this lead from the workspace's own mailbox, then record it."""
+    """Send one email to one contact of this lead from the workspace's own mailbox, then record it. When it was
+    written from a draft, the draft is marked sent and the customer's edits teach the workspace's writing style."""
     b = await get_business(db, p.workspace_id, lead_id)
     contact = await svc.contact_of(db, b, body.contact_id)
-    await svc.draft_of(db, b, body.draft_id)
-    sets = await suppression_sets(db, p.workspace_id)
-    if business_is_suppressed(b, sets):
-        raise _refuse("This lead is marked Do Not Contact", "do_not_contact")
-    is_email = contact.type == ContactType.EMAIL or (contact.type == ContactType.PERSON and "@" in contact.value)
-    if not is_email or mail.safe_address(contact.value) is None:
-        raise _refuse("This contact is not an email address", "not_email")
-    if contact.is_suppressed or contact_is_suppressed(ContactType.EMAIL, contact.normalized_value, sets):
-        raise _refuse("This contact is on the suppression list", "suppressed")
-    if contact.verification_status == "invalid":
-        raise _refuse("This email address was marked invalid", "invalid_contact")
-    creds = await mail.stored(db, p.workspace_id)
-    if not mail.connected(creds):
-        raise mail.NoMailbox()
-    await mail.check_limits(db, p.workspace_id)
-    text = mail.with_opt_out(body.body)
-    payload = {
-        "channel": "email",
-        "contact_id": str(contact.id),
-        "draft_id": str(body.draft_id) if body.draft_id else None,
-        "to": contact.value,
-        "subject": body.subject,
-        "message_id": None,
-    }
-    try:
-        cfg = await mail.smtp_config(creds)
-        payload["message_id"] = await mail.send(cfg, contact.value, body.subject, text)
-    except mail.SendFailed as exc:
-        svc.record(db, b, p.user.id, svc.EMAIL_FAILED, {**payload, "reason": exc.reason})
-        await db.commit()
-        raise
-    days = svc.DEFAULT_FOLLOW_UP_DAYS if body.follow_up_days is None else body.follow_up_days
-    old_status = b.crm_status
-    activity = svc.record(db, b, p.user.id, svc.SENT_EMAIL, payload, follow_up_days=days)
-    await _emit(db, b, old_status, svc.SENT_EMAIL, payload)
+    draft = await svc.draft_of(db, b, body.draft_id)
+    activity = await drafts_svc.send_email(
+        db, b, contact, body.subject, body.body, user_id=p.user.id, draft=draft, follow_up_days=body.follow_up_days
+    )
     await audit(db, p, "outreach.email_sent", "business", b.id, {"contact_id": str(contact.id)})
     await db.commit()
     await db.refresh(activity)
@@ -193,7 +165,7 @@ async def follow_ups(
 
 @router.get("/mailbox", response_model=MailboxOut)
 async def get_mailbox(p: CurrentPrincipal, db: DB) -> MailboxOut:
-    return MailboxOut(**mail.public_view(await mail.stored(db, p.workspace_id)))
+    return await _mailbox_out(db, p.workspace_id, await mail.stored(db, p.workspace_id))
 
 
 @router.put("/mailbox", response_model=MailboxOut, dependencies=[require_role(Role.ADMIN)])
@@ -203,7 +175,7 @@ async def put_mailbox(body: MailboxIn, p: CurrentPrincipal, db: DB) -> MailboxOu
     creds = await mail.save(db, p.workspace_id, body.model_dump())
     await audit(db, p, "outreach.mailbox_saved", "workspace", p.workspace_id, {"host": body.host})
     await db.commit()
-    return MailboxOut(**mail.public_view(creds))
+    return await _mailbox_out(db, p.workspace_id, creds)
 
 
 @router.delete("/mailbox", response_model=MailboxOut, dependencies=[require_role(Role.ADMIN)])
@@ -211,7 +183,7 @@ async def delete_mailbox(p: CurrentPrincipal, db: DB) -> MailboxOut:
     await mail.disconnect(db, p.workspace_id)
     await audit(db, p, "outreach.mailbox_removed", "workspace", p.workspace_id)
     await db.commit()
-    return MailboxOut(**mail.public_view({}))
+    return await _mailbox_out(db, p.workspace_id, {})
 
 
 @router.post("/mailbox/test", response_model=Message, dependencies=[require_role(Role.ADMIN)])
@@ -230,4 +202,6 @@ async def test_mailbox(p: CurrentPrincipal, db: DB) -> Message:
         else "This message came from your own mailbox, so the settings work and you can email your leads from it."
     )
     await mail.send(cfg, p.user.email, subject, text)
+    await mail.mark_verified(db, p.workspace_id)
+    await db.commit()
     return Message(message="Test email sent")

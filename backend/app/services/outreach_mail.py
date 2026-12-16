@@ -28,6 +28,9 @@ log = logging.getLogger(__name__)
 
 KEY = "outreach_smtp"
 FIELDS = ("host", "port", "security", "username", "password", "from_name", "from_email")
+# State kept next to the settings: when a test message last went through, and why automatic sending stopped
+# (only "auth" today: the mailbox refused our login). Both are cleared whenever the settings change.
+STATE = ("verified_at", "paused")
 SECURITY = ("ssl", "starttls", "none")
 PORTS = (25, 465, 587, 2525)  # the SMTP submission ports; anything else could reach a non-mail service
 PER_MINUTE = 5
@@ -75,6 +78,8 @@ def public_view(creds: dict[str, str]) -> dict:
         "from_name": creds.get("from_name") or "",
         "from_email": creds.get("from_email") or "",
         "password_set": bool(creds.get("password")),
+        "verified": bool(creds.get("verified_at")),
+        "paused": creds.get("paused") or None,
     }
 
 
@@ -83,12 +88,29 @@ async def save(db: AsyncSession, workspace_id: uuid.UUID, values: dict) -> dict[
     data = {k: ("" if values.get(k) is None else str(values[k]).strip()) for k in FIELDS if k in values}
     if not data.get("password"):
         data.pop("password", None)
+    data.update(dict.fromkeys(STATE, ""))  # new settings have not been tested yet
     await provider_svc.save_credentials(db, workspace_id, KEY, data)
     return await stored(db, workspace_id)
 
 
 async def disconnect(db: AsyncSession, workspace_id: uuid.UUID) -> None:
-    await provider_svc.save_credentials(db, workspace_id, KEY, dict.fromkeys(FIELDS, ""))
+    await provider_svc.save_credentials(db, workspace_id, KEY, dict.fromkeys(FIELDS + STATE, ""))
+
+
+async def mark_verified(db: AsyncSession, workspace_id: uuid.UUID) -> None:
+    """A test message went through: automatic sending may use this mailbox (and resumes if it was paused)."""
+    await provider_svc.save_credentials(
+        db, workspace_id, KEY, {"verified_at": datetime.now(UTC).isoformat(), "paused": ""}
+    )
+
+
+async def pause(db: AsyncSession, workspace_id: uuid.UUID, reason: str) -> None:
+    """Stop automatic sending from this mailbox until the customer fixes it and sends a test again."""
+    await provider_svc.save_credentials(db, workspace_id, KEY, {"paused": reason, "verified_at": ""})
+
+
+def can_auto_send(creds: dict[str, str]) -> bool:
+    return connected(creds) and bool(creds.get("verified_at")) and not creds.get("paused")
 
 
 async def smtp_config(creds: dict[str, str]) -> mailer.SmtpConfig:
@@ -186,23 +208,34 @@ async def _serialize(db: AsyncSession, workspace_id: uuid.UUID) -> None:
         await db.execute(sql("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"outreach:{workspace_id}"})
 
 
+async def sent_today(db: AsyncSession, workspace_id: uuid.UUID) -> int:
+    """Emails sent or attempted today (UTC) by this workspace: what the daily limit counts."""
+    start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    return (
+        await db.scalar(
+            select(func.count())
+            .select_from(OutreachActivity)
+            .join(Business, Business.id == OutreachActivity.business_id)
+            .where(
+                Business.workspace_id == workspace_id,
+                OutreachActivity.type.in_((SENT_EMAIL, EMAIL_FAILED)),
+                OutreachActivity.created_at >= start,
+            )
+        )
+        or 0
+    )
+
+
+async def daily_limit(db: AsyncSession) -> int:
+    return (await credit_svc.platform_settings(db)).outreach_daily_limit
+
+
 async def check_limits(db: AsyncSession, workspace_id: uuid.UUID) -> None:
     """Per-minute (Redis) and per-day (the activity log) caps on one workspace's outreach emails. The caller must
     record the send (or failure) and commit in the same transaction: the lock taken here lasts until then."""
     await _serialize(db, workspace_id)
-    limit = (await credit_svc.platform_settings(db)).outreach_daily_limit
-    start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-    today = await db.scalar(
-        select(func.count())
-        .select_from(OutreachActivity)
-        .join(Business, Business.id == OutreachActivity.business_id)
-        .where(
-            Business.workspace_id == workspace_id,
-            OutreachActivity.type.in_((SENT_EMAIL, EMAIL_FAILED)),
-            OutreachActivity.created_at >= start,
-        )
-    )
-    if (today or 0) >= limit:
+    limit = await daily_limit(db)
+    if await sent_today(db, workspace_id) >= limit:
         err = TooManyRequests("You reached today's email limit; try again tomorrow")
         err.code = "daily_limit"
         err.details = {"limit": limit}

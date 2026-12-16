@@ -32,8 +32,6 @@ from app.models.enums import (
     SuppressionKind,
     VerificationStatus,
 )
-from app.research.analysis.ai_service import AI_PROVIDERS, AIRefused, AIService, AIUnavailable
-from app.research.analysis.heuristic import template_pitch
 from app.research.enrichment.normalize import (
     business_domain,
     normalize_email,
@@ -65,10 +63,9 @@ from app.schemas.lead import (
 )
 from app.services import campaigns as campaign_svc
 from app.services import credits as credit_svc
-from app.services import providers as provider_svc
+from app.services import pitch as pitch_svc
 from app.services import webhooks as webhook_svc
 from app.services.leads import LeadFilters, delivered_contacts, get_business, paged_leads, visible_business
-from app.services.profile import get_profile, offering_map, offering_name
 from app.services.suppression import (
     apply_suppression,
     business_is_suppressed,
@@ -504,93 +501,23 @@ async def remove_tag(lead_id: uuid.UUID, tag: str, p: CurrentPrincipal, db: DB) 
 
 @router.post("/{lead_id}/pitch", response_model=DraftOut, status_code=201, dependencies=[require_role(Role.ANALYST)])
 async def generate_pitch(lead_id: uuid.UUID, body: PitchIn, p: CurrentPrincipal, db: DB) -> DraftOut:
-    """Generate outreach DRAFTS for human review. Nothing is ever sent automatically."""
+    """Write an outreach draft for this lead in the workspace's style. It is only sent when the customer sends it."""
     b = await get_business(db, p.workspace_id, lead_id)
     sets = await suppression_sets(db, p.workspace_id)
     if business_is_suppressed(b, sets):
         raise Conflict("This business is marked Do Not Contact; drafts cannot be generated")
-    a = await db.scalar(
-        select(LeadAssessment)
-        .where(LeadAssessment.business_id == b.id)
-        .order_by(LeadAssessment.created_at.desc())
-        .limit(1)
+    recipient = await pitch_svc.pick_recipient(db, b, sets)
+    draft = await pitch_svc.generate_draft(
+        db, b, author_id=p.user.id, sender_fallback=p.user.full_name, language=body.language, tone=body.tone,
+        length=body.length, service=body.service, template_id=body.template_id,
     )
-    service = body.service or (a.recommended_services[0]["service"] if a and a.recommended_services else None)
-    profile = await get_profile(db, p.workspace_id)
-    offering = offering_map(profile).get(service or "")
-    snapshot = next((r.get("name") for r in (a.recommended_services if a else []) if r.get("service") == service), None)
-    person = await db.scalar(
-        select(BusinessContact)
-        .where(
-            BusinessContact.business_id == b.id,
-            BusinessContact.type == ContactType.PERSON,
-            BusinessContact.verification_status == VerificationStatus.VERIFIED,  # never pitch an unproven name
-            BusinessContact.is_suppressed.is_(False),
-        )
-        .order_by(BusinessContact.confidence.desc())
-        .limit(1)
-    )
-    context = {
-        "company": b.name,
-        "website": b.website_url,
-        "industry": b.industry,
-        "city": b.city,
-        "country": b.country,
-        "description": b.description,
-        "observations": [s["signal"] for s in (a.observed_signals if a else [])][:5],
-        "potential_needs": (a.potential_problems if a else [])[:3],
-        "service": service,
-        "service_name": (offering or {}).get("name") or snapshot or offering_name({}, service, body.language),
-        "offering_description": (offering or {}).get("description") or None,
-        "seller_company": profile.company_name or None,
-        "seller_value_proposition": profile.value_proposition or None,
-        "decision_maker": (
-            {"name": person.person_name, "role": person.person_role} if person and person.person_name else None
-        ),
-        "opportunity": a.opportunity if a else None,
-    }
-    creds = {}
-    for key in AI_PROVIDERS:
-        c, _ = await provider_svc.credentials_for(db, p.workspace_id, key)
-        if c:
-            creds[key] = c
-    ai = AIService(creds)
-    provider, cost = "template", 0.0
-    if ai.available and not b.is_demo:
-        try:
-            result = await ai.generate_pitch(
-                context=context,
-                language=body.language,
-                tone=body.tone,
-                length=body.length,
-                sender=" - ".join(x for x in (profile.sender_name or p.user.full_name, profile.company_name) if x)
-                or "our team",
-            )
-            draft_data = result.output.model_dump()
-            provider, cost = result.provider, result.cost_usd
-        except (AIUnavailable, AIRefused):
-            draft_data = template_pitch(context, body.language)
-    else:
-        draft_data = template_pitch(context, body.language)
-        provider = "demo-template" if b.is_demo else "template"
-    draft = OutreachDraft(
-        business_id=b.id,
-        author_id=p.user.id,
-        language=body.language,
-        tone=body.tone,
-        length=body.length,
-        service=service,
-        provider=provider,
-        cost_usd=cost,
-        **draft_data,
-    )
-    db.add(draft)
+    draft.contact_id = recipient.id if recipient else None
     db.add(
         OutreachActivity(
             business_id=b.id,
             user_id=p.user.id,
             type="draft_created",
-            payload={"language": body.language, "provider": provider},
+            payload={"language": body.language, "provider": draft.provider},
         )
     )
     await db.commit()

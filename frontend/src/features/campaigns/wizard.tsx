@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, Field, Input, Select, Textarea } from "@/components/ui/primitives";
 import { ErrorState, LoadingState, Spinner } from "@/components/ui/states";
 import { OutOfCredits } from "@/features/billing/out-of-credits";
+import { OutreachModePicker, type OutreachValue } from "@/features/outreach/mode";
 import { useBillingSummary, useMeta, usePlatformAdmin, useProfile, useServiceName } from "@/hooks/queries";
 import { useI18n } from "@/i18n/provider";
 import { api, ApiError } from "@/lib/api";
@@ -57,6 +58,7 @@ export function CampaignWizard() {
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState(EMPTY_SERVICE);
   const [repeat, setRepeat] = useState<"" | ScheduleFrequency>("");
+  const [outreach, setOutreach] = useState<OutreachValue>({ mode: "off", template_id: null });
 
   const form = useForm<CampaignFormInput, unknown, CampaignFormValues>({
     resolver: zodResolver(campaignSchema),
@@ -113,7 +115,10 @@ export function CampaignWizard() {
 
   const submit = useMutation({
     mutationFn: ({ v, start }: { v: CampaignFormValues; start: boolean }) =>
-      api<Campaign>("/campaigns", { method: "POST", body: toApiPayload(v, start) }),
+      api<Campaign>("/campaigns", {
+        method: "POST",
+        body: { ...toApiPayload(v, start), ...(outreach.mode !== "off" ? { outreach } : {}) },
+      }),
     onSuccess: async (c) => {
       qc.invalidateQueries({ queryKey: ["campaigns"] });
       toast.success(c.status === "draft" ? t.wizard.draftSaved : t.wizard.campaignStarted);
@@ -412,6 +417,7 @@ export function CampaignWizard() {
                   </div>
                 ) : null}
                 <RepeatPicker value={repeat} onChange={setRepeat} />
+                <OutreachModePicker value={outreach} onChange={setOutreach} />
                 <OutOfCredits />
               </div>
             )}

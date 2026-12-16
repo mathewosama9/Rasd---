@@ -55,6 +55,29 @@ TEXT: dict[str, dict[str, tuple[str, str]]] = {
             " أما العملاء الموجودون لديك من قبل فيُتخطَّون ولا تُخصم أرصدتهم مرة أخرى.",
         ),
     },
+    "outreach_review_ready": {
+        "en": (
+            "{n} emails are waiting for your review: {name}",
+            "The emails for this search's leads are written. Review, edit and approve them to send them from your"
+            " own mailbox.",
+        ),
+        "ar": (
+            "{n} رسالة بانتظار مراجعتك: {name}",
+            "كُتبت رسائل العملاء الذين وجدهم هذا البحث. راجِعها وعدّلها واعتمدها لتُرسَل من بريدك.",
+        ),
+    },
+    "outreach_paused": {
+        "en": (
+            "Automatic sending stopped",
+            "Your mailbox refused our login, so no emails are being sent. Your drafts are kept. Update the password in"
+            " the mailbox settings, then send a test message to resume.",
+        ),
+        "ar": (
+            "توقف الإرسال التلقائي",
+            "رفض بريدك تسجيل الدخول، فتوقف إرسال الرسائل مع الاحتفاظ بمسوداتك. حدّث كلمة المرور في إعدادات البريد،"
+            " ثم أرسل رسالة تجريبية لاستئناف الإرسال.",
+        ),
+    },
     "schedule_paused": {
         "en": (
             "Repeating search paused: {name}",

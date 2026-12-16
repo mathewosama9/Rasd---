@@ -54,7 +54,7 @@ describe("recurring campaigns", () => {
     const onChange = vi.fn();
     wrap(<RepeatPicker value="" onChange={onChange} />);
     expect(await screen.findByText(dictionaries.ar.schedules.toggleHint)).toBeTruthy();
-    expect(dictionaries.ar.schedules.toggleHint).toContain("ستُخصم النقاط على العملاء الجدد فقط في كل دورة");
+    expect(dictionaries.ar.schedules.toggleHint).toContain("ليجلب عملاء جددًا فقط");
     await userEvent.selectOptions(screen.getByLabelText(dictionaries.ar.schedules.toggle), "weekly");
     expect(onChange).toHaveBeenCalledWith("weekly");
   });

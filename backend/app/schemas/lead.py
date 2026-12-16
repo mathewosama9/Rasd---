@@ -136,6 +136,12 @@ class DraftOut(ORM):
     proposal_summary: str
     provider: str
     created_at: datetime
+    status: str = "draft"
+    campaign_id: uuid.UUID | None = None
+    contact_id: uuid.UUID | None = None
+    send_after: datetime | None = None
+    sent_at: datetime | None = None
+    error: str | None = None
 
 
 class LeadDetail(BaseModel):
@@ -201,9 +207,11 @@ class ContactUpdate(BaseModel):
 
 class PitchIn(BaseModel):
     language: Literal["en", "ar"] = "ar"
-    tone: Literal["professional", "friendly", "concise", "consultative"] = "professional"
-    length: Literal["short", "medium", "long"] = "short"
+    # Left out: the workspace's writing style decides.
+    tone: Literal["professional", "friendly", "concise", "consultative"] | None = None
+    length: Literal["short", "medium", "long"] | None = None
     service: str | None = None
+    template_id: uuid.UUID | None = None
 
     @field_validator("language", mode="before")
     @classmethod

@@ -66,6 +66,13 @@ class SourceIn(BaseModel):
     manual_urls: list[str] = Field(default_factory=list, max_length=1000)
 
 
+class OutreachSetting(BaseModel):
+    """What happens to each lead the campaign delivers: nothing, a draft for review, or an email sent automatically."""
+
+    mode: Literal["off", "review", "auto"] = "off"
+    template_id: uuid.UUID | None = None
+
+
 class CampaignCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     country: str = Field(min_length=2, max_length=2)
@@ -84,6 +91,7 @@ class CampaignCreate(BaseModel):
     sources: list[SourceIn] = Field(default_factory=list, max_length=10)
     settings: ResearchSettings = Field(default_factory=ResearchSettings)
     is_demo: bool | None = None
+    outreach: OutreachSetting | None = None
     start: bool = False
 
     @field_validator("country")
@@ -138,6 +146,7 @@ class CampaignOut(ORM):
     nl_query: str | None
     settings: dict
     stats: dict
+    outreach: dict = Field(default_factory=dict)
     cost_discovery: float
     cost_ai: float
     last_error: str | None

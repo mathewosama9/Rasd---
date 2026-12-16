@@ -43,9 +43,11 @@ const PIPELINE = ["new", "qualified", "contacted", "replied", "meeting_scheduled
 const CHECKLIST_LINKS: Record<keyof DashboardStats["checklist"], string | null> = {
   email_verified: null,
   profile: "/app/settings?tab=business",
-  telegram: "/app/settings?tab=telegram",
+  mailbox: "/app/outreach/settings?tab=mailbox",
+  writing_style: "/app/outreach/settings?tab=style",
   campaign: "/app/campaigns/new",
-  contacted: "/app/leads",
+  contacted: "/app/outreach",
+  telegram: "/app/settings?tab=telegram",
 };
 
 function Kpi({
@@ -122,7 +124,7 @@ function Checklist({ items }: { items: DashboardStats["checklist"] }) {
       </CardHeader>
       <CardContent className="space-y-3">
         <Progress value={(done / keys.length) * 100} label={t.overview.checklistTitle} />
-        <ol className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+        <ol className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
           {keys.map((k, i) => {
             const cls = cn(
               "flex h-full w-full items-center gap-2.5 rounded-xl border p-3 text-start text-sm transition-colors",

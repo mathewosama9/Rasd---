@@ -40,6 +40,8 @@ KINDS: dict[str, Kind] = {
         Kind("follow_up_due", "campaigns", _APP_TG),
         # A recurring search finished one cycle (services/schedules.py): only the clients new to the workspace count.
         Kind("schedule_cycle_done", "campaigns", _ALL),
+        # A campaign in review mode finished and its emails wait for approval (services/drafts.py); once per campaign.
+        Kind("outreach_review_ready", "campaigns", _ALL),
         Kind("credits_low", "billing", _ALL),
         Kind("credits_exhausted", "billing", _ALL),
         # A recurring search stopped because credits or the trial ran out; sent once, it waits for "Reactivate".
@@ -59,6 +61,8 @@ KINDS: dict[str, Kind] = {
         Kind("telegram_linked", "account", _ALL),
         # An integration URL kept failing and was switched off (services/webhooks.py): the CRM stopped receiving.
         Kind("webhook_disabled", "account", _ALL),
+        # The sending mailbox refused our login, so automatic sending stopped until it is fixed and tested again.
+        Kind("outreach_paused", "account", _ALL),
         Kind("announcement", "news", _ALL),
         Kind("marketing", "news", (NotifyChannel.IN_APP, NotifyChannel.EMAIL)),
         Kind("admin_new_user", "admin", _APP_TG, admin=True),

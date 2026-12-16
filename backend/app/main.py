@@ -18,6 +18,7 @@ from app.api.v1 import (
     billing,
     campaigns,
     dashboard,
+    drafts,
     exports,
     leads,
     notifications,
@@ -30,6 +31,7 @@ from app.api.v1 import (
     settings,
     telegram,
     webhooks,
+    writing,
 )
 from app.core.config import get_settings
 from app.core.db import get_sessionmaker
@@ -90,6 +92,8 @@ def create_app() -> FastAPI:
         leads.suppression_router,
         outreach.lead_router,
         outreach.router,
+        drafts.router,
+        writing.router,
         webhooks.router,
         webhooks.hooks_router,
         schedules.router,

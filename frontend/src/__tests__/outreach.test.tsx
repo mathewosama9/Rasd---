@@ -24,7 +24,8 @@ const json = (body: unknown, status = 200) =>
 
 const MAILBOX: Mailbox = {
   connected: true, host: "smtp.example.com", port: 587, security: "starttls", username: "me@shop.example",
-  from_name: "My Shop", from_email: "me@shop.example", password_set: true,
+  from_name: "My Shop", from_email: "me@shop.example", password_set: true, verified: true, paused: null,
+  sent_today: 0, daily_limit: 50,
 };
 
 const contact = (id: string, type: string, value: string, extra: Partial<LeadDetail["contacts"][number]> = {}) => ({
@@ -56,7 +57,7 @@ describe("outreach errors", () => {
   it("explains limits and the mailbox's refusal in the customer's words", () => {
     expect(outreachError(t, new ApiError(429, "daily_limit", "x"))).toBe(t.outreach.errors.daily_limit);
     const failed = new ApiError(502, "send_failed", "x", { reason: "auth" });
-    expect(outreachError(t, failed)).toBe("Your mailbox did not accept the message: wrong username or password.");
+    expect(outreachError(t, failed)).toBe("Your mailbox did not accept the message: wrong username or password (Gmail and Outlook need an app password, not your normal one).");
     expect(outreachError(dictionaries.ar, failed)).toContain("كلمة المرور");
   });
 });

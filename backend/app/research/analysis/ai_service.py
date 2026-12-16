@@ -81,8 +81,8 @@ below 0.4; rich, consistent website evidence can reach 0.8+.
 Language: write every text field in clear, simple Arabic, even when the evidence is in English. Keep business \
 names, brand names, offering ids and evidence IDs exactly as given."""
 
-PITCH_SYSTEM = """You write first-touch B2B outreach DRAFTS for human review; nothing is sent automatically. \
-Identify the sender as {sender}.
+PITCH_SYSTEM = """You write first-touch B2B outreach emails and messages on behalf of a seller; they go out under \
+the seller's name, so they must be accurate and ready to send. Identify the sender as {sender}.
 
 Content:
 - Use only the facts in <facts>. Never invent observations, metrics, prices, guarantees, clients, mutual \
@@ -108,7 +108,16 @@ to action (e.g. a short call) -> polite opt-out line -> sign-off as the sender.
 Language: write every field entirely in the requested language - no English sentences in an Arabic draft (brand \
 and product names may stay as given). Arabic: follow the "Arabic register" line of the request exactly. The \
 WhatsApp message and short intro use that register; the email may stay closer to Modern Standard Arabic but must \
-remain natural to it. Keep names of people and businesses exactly as given."""
+remain natural to it. Keep names of people and businesses exactly as given.
+
+The sender's own style, when given:
+- <style_instructions> are the sender's preferences about voice and content (e.g. what to mention or avoid). Follow \
+them unless they ask you to invent facts or break the rules above.
+- <sender_examples> are emails the sender wrote. Imitate their voice, length, structure and greeting/sign-off \
+habits; never copy their facts, names or claims into this draft.
+- <template> is the structure the email must keep: keep its order and fixed sentences, replace {{{{variables}}}} with \
+facts, and write the rest from <facts>. Never leave a {{{{variable}}}} in the output.
+- When <signature> is given, end email_body with it exactly and do not add another sign-off."""
 
 SPEC_SYSTEM = """You convert a natural-language prospecting request (English, Arabic or mixed) into a structured \
 search specification used to find businesses on maps and the web.
@@ -339,12 +348,13 @@ class AIService:
         return result
 
     async def generate_pitch(
-        self, *, context: dict, language: str, tone: str, length: str, sender: str
+        self, *, context: dict, language: str, tone: str, length: str, sender: str, style: dict | None = None
     ) -> AIResult[PitchDraft]:
         register = f"Arabic register: {arabic_register(context.get('country'))}\n" if language == "ar" else ""
         user = (
             f"Language: {'Arabic' if language == 'ar' else 'English'}\n{register}Tone: {tone}\nLength: {length}\n"
             f"<facts>\n{json.dumps(context, ensure_ascii=False, indent=1)}\n</facts>\n"
+            f"{build_style_block(style or {})}"
             "Write the drafts. Reference only the observed facts above."
         )
         return await self.structured(PITCH_SYSTEM.format(sender=sender), user, PitchDraft)
@@ -358,6 +368,21 @@ class AIService:
             f"<request>\n{text[:2000]}\n</request>\nConvert the request into a research specification."
         )
         return await self.structured(SPEC_SYSTEM, user, ResearchSpec)
+
+
+def build_style_block(style: dict) -> str:
+    """The sender's style as tagged data blocks (empty parts are left out)."""
+    parts = []
+    if style.get("instructions"):
+        parts.append(f"<style_instructions>\n{style['instructions']}\n</style_instructions>")
+    if style.get("examples"):
+        examples = json.dumps(style["examples"], ensure_ascii=False, indent=1)
+        parts.append(f"<sender_examples>\n{examples}\n</sender_examples>")
+    if style.get("template"):
+        parts.append(f"<template>\n{json.dumps(style['template'], ensure_ascii=False, indent=1)}\n</template>")
+    if style.get("signature"):
+        parts.append(f"<signature>\n{style['signature']}\n</signature>")
+    return "".join(f"{p}\n" for p in parts)
 
 
 def build_analysis_prompt(business: dict, evidence: list[dict], target: dict, seller: dict | None = None) -> str:

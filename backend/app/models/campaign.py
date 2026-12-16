@@ -42,6 +42,8 @@ class Campaign(UUIDPk, Timestamps, SoftDelete, Base):
 
     # Live counters (authoritative counts are also derivable from campaign_leads).
     stats: Mapped[dict] = mapped_column(JSONType, default=dict)
+    # What happens to each delivered lead: {"mode": "off" | "review" | "auto", "template_id": str | None}.
+    outreach: Mapped[dict] = mapped_column(JSONType, default=dict, server_default="{}")
     cost_discovery: Mapped[float] = mapped_column(Float, default=0.0)
     cost_ai: Mapped[float] = mapped_column(Float, default=0.0)
     last_error: Mapped[str | None] = mapped_column(Text)
@@ -115,3 +117,5 @@ class CampaignLead(UUIDPk, Timestamps, Base):
     delivery: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending", index=True)
     # How promising the listing looked before any research (see research/delivery.py): research order.
     promise: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    # The outreach writer's result for this delivered lead (services/drafts.py write_due): None until it ran.
+    outreach_state: Mapped[str | None] = mapped_column(String(16))

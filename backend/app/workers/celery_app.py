@@ -28,6 +28,8 @@ celery_app.conf.update(
         "app.workers.tasks.notification_daily_checks": {"queue": "notify"},
         "app.workers.tasks.deliver_webhooks": {"queue": "notify"},
         "app.workers.tasks.run_due_schedules": {"queue": "notify"},  # quick; must not wait behind a long run
+        "app.workers.tasks.write_outreach_drafts": {"queue": "notify"},
+        "app.workers.tasks.send_outreach": {"queue": "notify"},
     },
     broker_transport_options={"visibility_timeout": 60 * 60 * 2},
     beat_schedule={
@@ -47,6 +49,16 @@ celery_app.conf.update(
             "task": "app.workers.tasks.run_due_schedules",
             "schedule": 900.0,
             "options": {"expires": 899},
+        },
+        "write-outreach-drafts": {  # drafts for leads delivered by campaigns in review / auto mode
+            "task": "app.workers.tasks.write_outreach_drafts",
+            "schedule": 60.0,
+            "options": {"expires": 59},
+        },
+        "send-outreach": {  # approved emails whose cancel window has passed
+            "task": "app.workers.tasks.send_outreach",
+            "schedule": 60.0,
+            "options": {"expires": 59},
         },
         "notification-daily-checks": {  # 08:00 Cairo: trial reminders and the admin summary arrive in the morning
             "task": "app.workers.tasks.notification_daily_checks",

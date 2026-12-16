@@ -165,6 +165,50 @@ async def _deliver_webhooks() -> dict:
         return await deliver_due(db)
 
 
+@celery_app.task(name="app.workers.tasks.write_outreach_drafts")
+def write_outreach_drafts() -> dict:
+    """Write the drafts for leads delivered by campaigns whose outreach is on (services/drafts.py write_due)."""
+    lock = sync_redis().lock("lock:outreach-write", timeout=60 * 15, blocking=False)
+    if not lock.acquire(blocking=False):
+        return {"skipped": "another writer run is active"}
+    try:
+        return asyncio.run(_write_outreach_drafts())
+    finally:
+        try:
+            lock.release()
+        except Exception:  # noqa: BLE001 - expired already
+            log.debug("outreach writer lock release skipped")
+
+
+async def _write_outreach_drafts() -> dict:
+    from app.services.drafts import write_due
+
+    async with worker_session() as db:
+        return await write_due(db)
+
+
+@celery_app.task(name="app.workers.tasks.send_outreach")
+def send_outreach() -> dict:
+    """Send the approved outreach emails whose cancel window has passed (services/drafts.py send_due)."""
+    lock = sync_redis().lock("lock:outreach-send", timeout=60 * 10, blocking=False)
+    if not lock.acquire(blocking=False):
+        return {"skipped": "another sender run is active"}
+    try:
+        return asyncio.run(_send_outreach())
+    finally:
+        try:
+            lock.release()
+        except Exception:  # noqa: BLE001 - expired already
+            log.debug("outreach sender lock release skipped")
+
+
+async def _send_outreach() -> dict:
+    from app.services.drafts import send_due
+
+    async with worker_session() as db:
+        return await send_due(db)
+
+
 @celery_app.task(name="app.workers.tasks.notification_daily_checks")
 def notification_daily_checks() -> dict:
     return asyncio.run(_daily_checks())

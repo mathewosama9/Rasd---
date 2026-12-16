@@ -183,9 +183,13 @@ function PitchSection({ lead }: { lead: LeadDetail }) {
   const { t, locale, label } = useI18n();
   const profile = useProfile();
   const qc = useQueryClient();
-  const [opts, setOpts] = useState({ language: locale as string, tone: "professional", length: "short", service: "" });
+  // Empty tone / length: the workspace's writing style decides (Outreach → settings).
+  const [opts, setOpts] = useState({ language: locale as string, tone: "", length: "", service: "" });
   const gen = useMutation({
-    mutationFn: () => api<Draft>(`/leads/${lead.business.id}/pitch`, { method: "POST", body: { ...opts, service: opts.service || null } }),
+    mutationFn: () => api<Draft>(`/leads/${lead.business.id}/pitch`, {
+      method: "POST",
+      body: { ...opts, tone: opts.tone || null, length: opts.length || null, service: opts.service || null },
+    }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["lead", lead.business.id] }),
     onError: (e: Error) => toast.error(e.message),
   });
@@ -201,9 +205,11 @@ function PitchSection({ lead }: { lead: LeadDetail }) {
             <option value="ar">العربية</option>
           </Select>
           <Select aria-label={t.leads.tone} className="w-36" value={opts.tone} onChange={(e) => setOpts({ ...opts, tone: e.target.value })}>
+            <option value="">{t.outreachHub.style.fromStyle}</option>
             {["professional", "friendly", "concise", "consultative"].map((x) => <option key={x} value={x}>{label(x)}</option>)}
           </Select>
           <Select aria-label={t.leads.length} className="w-28" value={opts.length} onChange={(e) => setOpts({ ...opts, length: e.target.value })}>
+            <option value="">{t.outreachHub.style.fromStyle}</option>
             {["short", "medium", "long"].map((x) => <option key={x} value={x}>{label(x)}</option>)}
           </Select>
           <Select aria-label={t.leads.service} className="w-56" value={opts.service} onChange={(e) => setOpts({ ...opts, service: e.target.value })}>
@@ -254,13 +260,8 @@ function DecisionMakerCard({ contacts, message, onWhatsapp }: { contacts: Contac
       return true;
     });
   const top = people[0];
-  if (!top) {
-    return (
-      <Section title={t.leads.decisionMaker}>
-        <p className="text-sm text-muted-foreground">{t.leads.noDecisionMaker}</p>
-      </Section>
-    );
-  }
+  // No named person: the card is left out; the contact section says so in one line instead.
+  if (!top) return null;
   // The person's own channels: rows saved with their name (email/phone/WhatsApp they were named next to,
   // found by search or by a people finder), never the business's general lines.
   const mine = contacts.filter(
@@ -497,6 +498,7 @@ export function LeadDetailView({ id }: { id: string }) {
   const reachable = lead.contacts.filter((c) => c.type !== "person" || c.value.includes("@"));
   const directContacts = reachable.filter((c) => ["email", "phone", "whatsapp", "person"].includes(c.type));
   const otherContacts = reachable.filter((c) => !["email", "phone", "whatsapp", "person"].includes(c.type));
+  const hasDecisionMaker = lead.contacts.some((c) => c.type === "person" && c.person_name && !c.is_suppressed);
 
   return (
     <div className="space-y-6 pb-20 md:pb-0">
@@ -558,6 +560,11 @@ export function LeadDetailView({ id }: { id: string }) {
                 {[...directContacts, ...otherContacts].map((c) => <ContactRow key={c.id} c={c} leadId={id} message={lead.drafts[0]?.whatsapp_message} onWhatsapp={onWhatsapp} />)}
               </ul>
             )}
+            {!hasDecisionMaker ? (
+              <p className="mt-3 flex items-center gap-1.5 border-t pt-3 text-xs text-muted-foreground">
+                <User className="size-3.5" /> {t.leads.noDecisionMaker}
+              </p>
+            ) : null}
           </Section>
         </div>
 
@@ -600,20 +607,22 @@ export function LeadDetailView({ id }: { id: string }) {
                     {a.potential_problems.map((p, i) => <li key={`p${i}`} className="text-muted-foreground">• {p}</li>)}
                   </ul>
                 </div>
-                <div>
-                  <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold"><CircleHelp className="size-3.5 text-muted-foreground" /> {t.leads.unknowns}</p>
-                  <ul className="list-disc space-y-1 ps-5 text-sm text-muted-foreground">
-                    {a.unknowns.map((u, i) => <li key={i}>{u}</li>)}
-                  </ul>
-                </div>
+                {a.unknowns.length ? (
+                  <div>
+                    <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold"><CircleHelp className="size-3.5 text-muted-foreground" /> {t.leads.unknowns}</p>
+                    <ul className="list-disc space-y-1 ps-5 text-sm text-muted-foreground">
+                      {a.unknowns.map((u, i) => <li key={i}>{u}</li>)}
+                    </ul>
+                  </div>
+                ) : null}
                 {a.opportunity ? <p className="rounded-md border-s-4 border-sun-500 bg-muted/50 p-3 text-sm">{a.opportunity}</p> : null}
                 {a.suggested_pitch ? <p className="text-sm italic text-muted-foreground">“{a.suggested_pitch}”</p> : null}
               </div>
             )}
           </Section>
 
+          {a?.recommended_services.length ? (
           <Section title={t.leads.recommended}>
-            {a?.recommended_services.length ? (
               <ul className="space-y-2">
                 {a.recommended_services.map((r, i) => (
                   <li key={r.service} className="flex gap-3 rounded-md border p-3">
@@ -625,8 +634,8 @@ export function LeadDetailView({ id }: { id: string }) {
                   </li>
                 ))}
               </ul>
-            ) : <p className="text-sm text-muted-foreground">—</p>}
           </Section>
+          ) : null}
 
           <PitchSection lead={lead} />
 
@@ -648,6 +657,7 @@ export function LeadDetailView({ id }: { id: string }) {
             </Section>
           ) : null}
 
+          {signals.length || pages.length ? (
           <Section title={t.leads.evidence} folded>
             <Tabs defaultValue="signals" dir={locale === "ar" ? "rtl" : "ltr"}>
               <TabsList>
@@ -681,6 +691,7 @@ export function LeadDetailView({ id }: { id: string }) {
               </TabsContent>
             </Tabs>
           </Section>
+          ) : null}
         </div>
 
         <div className="space-y-4 lg:col-start-3 lg:row-start-2">
@@ -706,6 +717,7 @@ export function LeadDetailView({ id }: { id: string }) {
             ) : <p className="text-sm text-muted-foreground">{t.leads.notScored}</p>}
           </Section>
 
+          {lead.sources.length ? (
           <Section title={t.leads.discovery} folded>
             <ul className="space-y-2 text-xs">
               {lead.sources.map((s) => (
@@ -717,7 +729,9 @@ export function LeadDetailView({ id }: { id: string }) {
               ))}
             </ul>
           </Section>
+          ) : null}
 
+          {lead.campaigns.length ? (
           <Section title={t.leads.history}>
             <ul className="space-y-2 text-xs">
               {lead.campaigns.map((c) => (
@@ -728,6 +742,7 @@ export function LeadDetailView({ id }: { id: string }) {
               ))}
             </ul>
           </Section>
+          ) : null}
 
           <Section title={t.leads.notes}>
             <form className="mb-3 space-y-2" onSubmit={(e) => { e.preventDefault(); if (note.trim()) addNote.mutate(); }}>

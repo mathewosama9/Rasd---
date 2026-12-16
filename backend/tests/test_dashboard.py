@@ -54,6 +54,8 @@ async def test_overview_for_customer_hides_costs_and_lists_next_actions(app, db)
     assert s["checklist"] == {
         "email_verified": True,
         "profile": False,
+        "mailbox": False,
+        "writing_style": False,
         "telegram": False,
         "campaign": False,
         "contacted": True,

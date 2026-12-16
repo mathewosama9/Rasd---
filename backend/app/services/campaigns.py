@@ -424,6 +424,8 @@ async def duplicate_campaign(
         research_spec=dict(campaign.research_spec),
         settings={**DEFAULT_SETTINGS, **campaign.settings},
         stats={"target": campaign.settings.get("target_count")},
+        # The copy (a recurring cycle, "get more") handles its leads the same way; "notified" is per campaign.
+        outreach={k: v for k, v in (campaign.outreach or {}).items() if k != "notified"},
     )
     copy.sources = [
         CampaignSource(provider_key=s.provider_key, manual_urls=list(s.manual_urls)) for s in campaign.sources

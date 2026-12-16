@@ -99,6 +99,7 @@ export interface Campaign {
   nl_query: string | null;
   settings: Record<string, number | boolean>;
   stats: CampaignStats;
+  outreach?: { mode?: OutreachMode; template_id?: string | null };
   cost_discovery: number;
   cost_ai: number;
   last_error: string | null;
@@ -210,6 +211,58 @@ export interface Draft {
   proposal_summary: string;
   provider: string;
   created_at: string;
+  status?: DraftStatus;
+  campaign_id?: string | null;
+  contact_id?: string | null;
+  send_after?: string | null;
+  sent_at?: string | null;
+  error?: string | null;
+}
+
+export type DraftStatus = "draft" | "pending_review" | "approved" | "sent" | "failed" | "skipped";
+export type QueueStatus = Exclude<DraftStatus, "draft">;
+export type OutreachMode = "off" | "review" | "auto";
+
+export interface QueueItem {
+  id: string;
+  status: QueueStatus;
+  business_id: string;
+  business_name: string;
+  city: string | null;
+  campaign_id: string | null;
+  campaign_name: string | null;
+  contact_id: string | null;
+  recipients: { id: string; value: string; person_name: string | null; person_role: string | null }[];
+  email_subject: string;
+  email_body: string;
+  language: string;
+  edited: boolean;
+  send_after: string | null;
+  sent_at: string | null;
+  error: string | null;
+  created_at: string;
+}
+
+export type DraftCounts = Record<QueueStatus, number>;
+
+export interface WritingStyle {
+  instructions: string;
+  signature: string;
+  samples: { subject: string; body: string }[];
+  examples: { subject: string; body: string; business: string; at: string | null }[];
+  tone: string;
+  length: string;
+  default_template_id: string | null;
+  configured: boolean;
+}
+
+export interface OutreachTemplate {
+  id: string;
+  name: string;
+  mode: "fixed" | "guided";
+  subject: string;
+  body: string;
+  created_at: string;
 }
 
 export interface LeadDetail {
@@ -253,6 +306,10 @@ export interface Mailbox {
   from_name: string;
   from_email: string;
   password_set: boolean;
+  verified: boolean;
+  paused: string | null;
+  sent_today: number;
+  daily_limit: number;
 }
 
 export interface Provider {
@@ -355,7 +412,7 @@ export interface DashboardStats {
     /** The latest ready first message for this lead, pre-filled in the WhatsApp link. */
     whatsapp_message: string | null;
   }[];
-  checklist: Record<"email_verified" | "profile" | "telegram" | "campaign" | "contacted", boolean>;
+  checklist: Record<"email_verified" | "profile" | "mailbox" | "writing_style" | "campaign" | "contacted" | "telegram", boolean>;
   trend: { date: string; count: number }[];
   by_country: { key: string; count: number }[];
   by_industry: { key: string; count: number }[];

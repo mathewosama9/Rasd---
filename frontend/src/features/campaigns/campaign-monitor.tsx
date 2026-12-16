@@ -11,7 +11,8 @@ import { Button } from "@/components/ui/button";
 import { Badge, Card, CardContent, CardHeader, CardTitle, Progress } from "@/components/ui/primitives";
 import { ErrorState, LoadingState } from "@/components/ui/states";
 import { OutOfCredits } from "@/features/billing/out-of-credits";
-import { ACTIVE, useCampaignLive, useMeta, usePlatformAdmin } from "@/hooks/queries";
+import { CampaignOutreachCard } from "@/features/outreach/mode";
+import { ACTIVE, useCampaignLive, useMe, useMeta, usePlatformAdmin } from "@/hooks/queries";
 import { useI18n } from "@/i18n/provider";
 import { formatDate, formatMoney } from "@/lib/utils";
 
@@ -41,6 +42,7 @@ export function CampaignMonitor({ id }: { id: string }) {
   const { t, locale, label, source, eventText } = useI18n();
   const platformAdmin = usePlatformAdmin();
   const { data: meta } = useMeta();
+  const { data: me } = useMe();
   const { campaign, events, live, transport } = useCampaignLive(id);
   const logRef = useRef<HTMLOListElement>(null);
   const [gameOpen, setGameOpen] = useState(false);
@@ -260,6 +262,8 @@ export function CampaignMonitor({ id }: { id: string }) {
       <GetMore c={c} />
 
       <ScheduleCard c={c} />
+
+      {!c.is_demo ? <CampaignOutreachCard c={c} canEdit={!!me && me.role !== "viewer"} /> : null}
 
       {running || c.status === "paused" || (gameOpen && finished) ? (
         <Card>

@@ -1,0 +1,378 @@
+"""Outreach emails from first draft to sent: one place that sends an email, the review queue, and automatic sending.
+
+A campaign's outreach mode (Campaign.outreach["mode"]) decides what happens when it delivers a lead:
+- "off": nothing.
+- "review": a draft is written for the lead's best address and waits for the customer ("pending_review").
+- "auto": the draft is approved at once and sent after a short window in which the customer can still cancel it.
+
+Sending always goes through `send_email`: the suppression list, the daily and per-minute limits, the opt-out line and
+the outreach.sent webhook apply the same way to a click on the lead page and to the automatic sender. Automatic
+sending only uses a mailbox whose test message went through, and stops (keeping every draft) if the mailbox refuses
+our login.
+"""
+
+import logging
+import uuid
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.ratelimit import TooManyRequests
+from app.models import Business, BusinessContact, Campaign, OutreachActivity, OutreachDraft, User
+from app.models.enums import CampaignStatus, ContactType
+from app.services import outreach as svc
+from app.services import outreach_mail as mail
+from app.services import pitch as pitch_svc
+from app.services import webhooks as webhook_svc
+from app.services.suppression import business_is_suppressed, contact_is_suppressed, suppression_sets
+
+log = logging.getLogger(__name__)
+
+OFF, REVIEW, AUTO = "off", "review", "auto"
+MODES = (OFF, REVIEW, AUTO)
+
+DRAFT, PENDING, APPROVED, SENT, FAILED, SKIPPED = "draft", "pending_review", "approved", "sent", "failed", "skipped"
+STATUSES = (DRAFT, PENDING, APPROVED, SENT, FAILED, SKIPPED)
+ACTIVE = (PENDING, APPROVED)  # still on their way: a lead never gets a second one queued
+
+CANCEL_WINDOW = timedelta(minutes=15)  # auto mode: time to cancel before an approved email goes out
+PER_TICK = 3  # emails one workspace sends per sender tick (one a minute): stays under the 5-a-minute cap
+
+
+def mode_of(campaign: Campaign | None) -> str:
+    m = ((campaign.outreach if campaign else None) or {}).get("mode")
+    return m if m in MODES else OFF
+
+
+async def emit(db: AsyncSession, b: Business, old_status: str, kind: str, payload: dict) -> None:
+    """The workspace's integrations: outreach.sent for a message, then the status move it caused (if any)."""
+    if kind in (svc.SENT_WHATSAPP, svc.SENT_EMAIL):
+        extra = {"channel": payload["channel"], "to": payload.get("to")}
+        if payload.get("subject"):
+            extra["subject"] = payload["subject"]
+        await webhook_svc.emit_lead(db, b, webhook_svc.OUTREACH_SENT, extra)
+    await webhook_svc.status_changed(db, b, old_status, b.crm_status, "outreach")
+
+
+def _refuse(message: str, code: str) -> svc.OutreachRefused:
+    return svc.OutreachRefused(message, code=code)
+
+
+async def check_recipient(db: AsyncSession, b: Business, contact: BusinessContact) -> None:
+    """Raise OutreachRefused when this lead or address must not get an email."""
+    sets = await suppression_sets(db, b.workspace_id)
+    if business_is_suppressed(b, sets):
+        raise _refuse("This lead is marked Do Not Contact", "do_not_contact")
+    is_email = contact.type == ContactType.EMAIL or (contact.type == ContactType.PERSON and "@" in contact.value)
+    if not is_email or mail.safe_address(contact.value) is None:
+        raise _refuse("This contact is not an email address", "not_email")
+    if contact.is_suppressed or contact_is_suppressed(ContactType.EMAIL, contact.normalized_value, sets):
+        raise _refuse("This contact is on the suppression list", "suppressed")
+    if contact.verification_status == "invalid":
+        raise _refuse("This email address was marked invalid", "invalid_contact")
+
+
+async def send_email(
+    db: AsyncSession,
+    b: Business,
+    contact: BusinessContact,
+    subject: str,
+    body: str,
+    *,
+    user_id: uuid.UUID | None,
+    draft: OutreachDraft | None = None,
+    follow_up_days: int | None = None,
+) -> OutreachActivity:
+    """Send one email from the workspace's own mailbox and record it. On success nothing is committed (the caller
+    commits, which also releases the workspace's send lock); a refused send is recorded and committed, then raised."""
+    await check_recipient(db, b, contact)
+    creds = await mail.stored(db, b.workspace_id)
+    if not mail.connected(creds):
+        raise mail.NoMailbox()
+    await mail.check_limits(db, b.workspace_id)
+    text = mail.with_opt_out(body)
+    payload = {
+        "channel": "email",
+        "contact_id": str(contact.id),
+        "draft_id": str(draft.id) if draft else None,
+        "to": contact.value,
+        "subject": subject,
+        "message_id": None,
+    }
+    try:
+        cfg = await mail.smtp_config(creds)
+        payload["message_id"] = await mail.send(cfg, contact.value, subject, text)
+    except mail.SendFailed as exc:
+        svc.record(db, b, user_id, svc.EMAIL_FAILED, {**payload, "reason": exc.reason})
+        if draft is not None and exc.reason != "auth":  # a login problem is the mailbox's, not this email's
+            draft.status, draft.error = FAILED, exc.reason
+        await db.commit()
+        raise
+    days = svc.DEFAULT_FOLLOW_UP_DAYS if follow_up_days is None else follow_up_days
+    old_status = b.crm_status
+    activity = svc.record(db, b, user_id, svc.SENT_EMAIL, payload, follow_up_days=days)
+    await emit(db, b, old_status, svc.SENT_EMAIL, payload)
+    if draft is not None:
+        await pitch_svc.learn_from_edit(db, b.workspace_id, draft, subject, body, b.name)
+        draft.email_subject, draft.email_body = subject, body
+        draft.contact_id = contact.id
+        draft.status, draft.sent_at, draft.error = SENT, datetime.now(UTC), None
+    return activity
+
+
+# ---------------------------------------------------------------- writing drafts for delivered leads
+
+
+async def queue_for_lead(db: AsyncSession, campaign_id: uuid.UUID, business_id: uuid.UUID) -> str:
+    """Write the draft for one lead a campaign just delivered. Returns what happened (for logs and tests):
+    "queued", "off", "exists", "suppressed", "no_email" or "gone". Commits."""
+    campaign = await db.get(Campaign, campaign_id)
+    mode = mode_of(campaign)
+    if mode == OFF:
+        return "off"
+    b = await db.get(Business, business_id)
+    if b is None or b.deleted_at is not None or b.workspace_id != campaign.workspace_id:
+        return "gone"
+    if b.last_contacted_at is not None:  # the customer already reached out to this lead
+        return "exists"
+    existing = await db.scalar(
+        select(func.count()).select_from(OutreachDraft).where(
+            OutreachDraft.business_id == b.id,
+            (OutreachDraft.status.in_(ACTIVE)) | (OutreachDraft.status == SENT),
+        )
+    )
+    if existing:
+        return "exists"
+    sets = await suppression_sets(db, b.workspace_id)
+    if business_is_suppressed(b, sets):
+        return "suppressed"
+    recipient = await pitch_svc.pick_recipient(db, b, sets)
+    if recipient is None:
+        return "no_email"
+    creator = await db.get(User, campaign.created_by) if campaign.created_by else None
+    draft = await pitch_svc.generate_draft(
+        db, b, author_id=None, sender_fallback=creator.full_name if creator else None,
+        language="ar", template_id=(campaign.outreach or {}).get("template_id"), campaign_id=campaign.id,
+    )
+    draft.contact_id = recipient.id
+    if mode == AUTO:
+        draft.status = APPROVED
+        draft.approved_by = campaign.created_by
+        draft.send_after = datetime.now(UTC) + CANCEL_WINDOW
+    else:
+        draft.status = PENDING
+    await db.commit()
+    return "queued"
+
+
+WRITE_BATCH = 20
+FINISHED = (CampaignStatus.COMPLETED, CampaignStatus.PARTIALLY_COMPLETED)
+
+
+async def write_due(db: AsyncSession, limit: int = WRITE_BATCH) -> dict[str, int]:
+    """One tick of the outreach writer: a draft for each delivered lead of a campaign whose outreach is on and that
+    the writer has not seen yet (CampaignLead.outreach_state). Polled, like webhooks and notifications, so nothing
+    is lost when a worker restarts, and switching a finished campaign to review also covers the leads it has."""
+    from app.models import CampaignLead
+    from app.research.delivery import DELIVERED
+
+    mode = Campaign.outreach["mode"].as_string()
+    rows = (
+        await db.execute(
+            select(CampaignLead.id, CampaignLead.campaign_id, CampaignLead.business_id)
+            .join(Campaign, Campaign.id == CampaignLead.campaign_id)
+            .where(
+                CampaignLead.delivery == DELIVERED,
+                CampaignLead.outreach_state.is_(None),
+                mode.in_((REVIEW, AUTO)),
+                Campaign.deleted_at.is_(None),
+            )
+            .order_by(CampaignLead.score.desc().nulls_last())
+            .limit(limit)
+        )
+    ).all()
+    await db.commit()
+    result: dict[str, int] = {}
+    touched: set[uuid.UUID] = set()
+    for lead_id, campaign_id, business_id in rows:
+        try:
+            outcome = await queue_for_lead(db, campaign_id, business_id)
+        except Exception:  # noqa: BLE001 - one lead's failure must not block the rest; it is not retried
+            log.exception("writing an outreach draft failed", extra={"campaign_lead_id": str(lead_id)})
+            await db.rollback()
+            outcome = "error"
+        await db.execute(update(CampaignLead).where(CampaignLead.id == lead_id).values(outreach_state=outcome[:16]))
+        await db.commit()
+        result[outcome] = result.get(outcome, 0) + 1
+        touched.add(campaign_id)
+    # Campaigns that finished after their last draft was written are told here (recent ones only).
+    since = datetime.now(UTC) - timedelta(days=2)
+    finished = (
+        await db.scalars(
+            select(Campaign.id).where(
+                mode == REVIEW, Campaign.status.in_(FINISHED), Campaign.completed_at >= since,
+                Campaign.deleted_at.is_(None),
+            )
+        )
+    ).all()
+    for campaign_id in touched | set(finished):
+        await _maybe_notify(db, campaign_id)
+    return result
+
+
+async def _maybe_notify(db: AsyncSession, campaign_id: uuid.UUID) -> None:
+    """Tell the customer once, when a finished review-mode campaign has all its drafts written."""
+    from app.models import CampaignLead
+    from app.research.delivery import DELIVERED
+
+    campaign = await db.get(Campaign, campaign_id)
+    if campaign is None or campaign.status not in FINISHED or (campaign.outreach or {}).get("notified"):
+        return
+    left = await db.scalar(
+        select(func.count()).select_from(CampaignLead).where(
+            CampaignLead.campaign_id == campaign_id,
+            CampaignLead.delivery == DELIVERED,
+            CampaignLead.outreach_state.is_(None),
+        )
+    )
+    if left:
+        return
+    campaign.outreach = {**(campaign.outreach or {}), "notified": True}
+    await notify_review_ready(db, campaign)
+    await db.commit()
+
+
+async def counts(db: AsyncSession, workspace_id: uuid.UUID, campaign_id: uuid.UUID | None = None) -> dict[str, int]:
+    """Drafts per status in the review queue (hand-written "draft" rows are not part of it)."""
+    q = (
+        select(OutreachDraft.status, func.count())
+        .join(Business, Business.id == OutreachDraft.business_id)
+        .where(Business.workspace_id == workspace_id, OutreachDraft.status != DRAFT)
+        .group_by(OutreachDraft.status)
+    )
+    if campaign_id is not None:
+        q = q.where(OutreachDraft.campaign_id == campaign_id)
+    out = dict.fromkeys((PENDING, APPROVED, SENT, FAILED, SKIPPED), 0)
+    for status, n in (await db.execute(q)).all():
+        out[status] = n
+    return out
+
+
+async def notify_review_ready(db: AsyncSession, campaign: Campaign) -> None:
+    """Once a campaign in review mode finishes: tell its creator how many emails wait. Caller commits."""
+    if mode_of(campaign) != REVIEW:
+        return
+    waiting = (await counts(db, campaign.workspace_id, campaign.id))[PENDING]
+    if not waiting:
+        return
+    from app.services.notify.dispatcher import notify
+
+    creator = await db.get(User, campaign.created_by) if campaign.created_by else None
+    target = {"users": [creator]} if creator else {"workspace_id": campaign.workspace_id}
+    await notify(
+        db, "outreach_review_ready", **target, params={"name": campaign.name, "n": waiting},
+        link=f"/app/outreach?campaign_id={campaign.id}",
+    )
+
+
+# ---------------------------------------------------------------- the automatic sender
+
+
+async def _next_due(db: AsyncSession, workspace_id: uuid.UUID, now: datetime) -> OutreachDraft | None:
+    return await db.scalar(
+        select(OutreachDraft)
+        .join(Business, Business.id == OutreachDraft.business_id)
+        .where(
+            Business.workspace_id == workspace_id,
+            OutreachDraft.status == APPROVED,
+            OutreachDraft.send_after <= now,
+        )
+        .order_by(OutreachDraft.send_after)
+        .limit(1)
+        .with_for_update(of=OutreachDraft, skip_locked=True)
+    )
+
+
+async def _postpone(db: AsyncSession, workspace_id: uuid.UUID, until: datetime) -> None:
+    ids = select(OutreachDraft.id).join(Business, Business.id == OutreachDraft.business_id).where(
+        Business.workspace_id == workspace_id, OutreachDraft.status == APPROVED, OutreachDraft.send_after < until
+    )
+    await db.execute(
+        update(OutreachDraft).where(OutreachDraft.id.in_(ids)).values(send_after=until).execution_options(
+            synchronize_session=False
+        )
+    )
+
+
+async def _send_one(db: AsyncSession, draft: OutreachDraft, now: datetime) -> str:
+    draft_id = draft.id  # read before any rollback expires the objects
+    b = await db.get(Business, draft.business_id)
+    contact = await db.get(BusinessContact, draft.contact_id) if draft.contact_id else None
+    if b is None or b.deleted_at is not None or contact is None:
+        draft.status, draft.error = SKIPPED, "gone"
+        await db.commit()
+        return "skipped"
+    workspace_id = b.workspace_id
+    try:
+        await send_email(db, b, contact, draft.email_subject, draft.email_body, user_id=draft.approved_by, draft=draft)
+    except svc.OutreachRefused as exc:  # suppressed or invalidated since it was approved
+        await db.rollback()
+        draft = await db.get(OutreachDraft, draft_id)
+        draft.status, draft.error = SKIPPED, (exc.code or "refused")[:32]
+        await db.commit()
+        return "skipped"
+    except mail.SendFailed as exc:  # already recorded and committed by send_email
+        if exc.reason == "auth":
+            await mail.pause(db, workspace_id, "auth")
+            from app.services.notify.dispatcher import notify
+
+            await notify(db, "outreach_paused", workspace_id=workspace_id, link="/app/settings?tab=mailbox")
+            await db.commit()
+            return "paused"
+        return "failed"
+    except TooManyRequests as exc:
+        await db.rollback()
+        if getattr(exc, "code", None) == "daily_limit":
+            tomorrow = (now + timedelta(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
+            await _postpone(db, workspace_id, tomorrow)
+            await db.commit()
+            return "daily_limit"
+        return "minute_limit"
+    await db.commit()
+    return "sent"
+
+
+async def send_due(db: AsyncSession, now: datetime | None = None) -> dict[str, int]:
+    """One tick of the automatic sender: up to PER_TICK due emails for each workspace whose mailbox was tested and
+    is not paused. Drafts stay approved (and wait) while a mailbox is missing, untested or paused."""
+    now = now or datetime.now(UTC)
+    result = dict.fromkeys(("sent", "failed", "skipped", "paused", "daily_limit", "minute_limit", "waiting"), 0)
+    workspaces = (
+        await db.scalars(
+            select(Business.workspace_id)
+            .join(OutreachDraft, OutreachDraft.business_id == Business.id)
+            .where(OutreachDraft.status == APPROVED, OutreachDraft.send_after <= now)
+            .distinct()
+        )
+    ).all()
+    await db.commit()
+    for ws in workspaces:
+        if not mail.can_auto_send(await mail.stored(db, ws)):
+            result["waiting"] += 1
+            continue
+        for _ in range(PER_TICK):
+            draft = await _next_due(db, ws, now)
+            if draft is None:
+                break
+            draft_id = draft.id
+            try:
+                outcome = await _send_one(db, draft, now)
+            except Exception:  # noqa: BLE001 - one broken draft must not stop the others
+                log.exception("automatic send failed", extra={"draft_id": str(draft_id)})
+                await db.rollback()
+                outcome = "failed"
+            result[outcome] += 1
+            if outcome in ("paused", "daily_limit", "minute_limit"):
+                break
+    return result

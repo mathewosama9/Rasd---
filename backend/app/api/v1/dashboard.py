@@ -17,6 +17,7 @@ from app.models import (
     ProviderUsage,
     TelegramAccount,
     WorkspaceProfile,
+    WritingStyle,
 )
 from app.models.enums import (
     ACTIVE_STATUSES,
@@ -28,6 +29,7 @@ from app.models.enums import (
     VerificationStatus,
 )
 from app.research import delivery as dlv
+from app.services import outreach_mail
 from app.services.leads import visible_business
 
 # Lead statuses that mean "someone already reached out".
@@ -328,12 +330,18 @@ async def stats(
         .select_from(Campaign)
         .where(Campaign.workspace_id == ws, Campaign.deleted_at.is_(None), Campaign.is_demo.is_(False))
     )
+    mailbox = await outreach_mail.stored(db, ws)
+    style = await db.scalar(select(WritingStyle).where(WritingStyle.workspace_id == ws))
     checklist = {
         "email_verified": p.user.email_verified_at is not None,
         "profile": bool(profile and (profile.onboarding_completed_at or profile.description or profile.offerings)),
-        "telegram": bool(telegram_linked),
+        "mailbox": bool(mailbox.get("verified_at")),
+        "writing_style": bool(
+            style and (style.instructions.strip() or style.signature.strip() or style.samples or style.examples)
+        ),
         "campaign": bool(real_campaigns),
         "contacted": reached > 0,
+        "telegram": bool(telegram_linked),
     }
 
     totals = {

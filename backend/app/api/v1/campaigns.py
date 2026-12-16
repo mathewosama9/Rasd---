@@ -12,7 +12,7 @@ from sse_starlette.sse import EventSourceResponse
 from app.api.deps import DB, CurrentPrincipal, audit, require_role
 from app.core.config import get_settings
 from app.core.db import get_sessionmaker
-from app.core.errors import AppError, Conflict
+from app.core.errors import AppError, Conflict, NotFound
 from app.core.redis import async_redis
 from app.models import Campaign, CampaignRun, CampaignSource, JobEvent, Workspace
 from app.models.enums import CampaignStatus, Role
@@ -28,6 +28,7 @@ from app.schemas.campaign import (
     EventOut,
     ImportPreviewIn,
     ImportPreviewOut,
+    OutreachSetting,
     ParseSpecIn,
     RunOut,
 )
@@ -96,9 +97,11 @@ async def list_campaigns(
 @router.post("", response_model=CampaignOut, status_code=201, dependencies=[require_role(Role.ANALYST)])
 async def create_campaign(body: CampaignCreate, p: CurrentPrincipal, db: DB, request: Request) -> CampaignOut:
     chat_id = p.telegram_account.chat_id if p.telegram_account else None
+    outreach = await _checked_outreach(db, p.workspace_id, body.outreach) if body.outreach else {}
     campaign = await svc.create_campaign(
         db, p.workspace_id, p.user.id, body, origin=p.via, telegram_chat_id=chat_id, managed=_managed(p, body)
     )
+    campaign.outreach = outreach
     await audit(
         db,
         p,
@@ -227,6 +230,36 @@ async def update_campaign(campaign_id: uuid.UUID, body: CampaignUpdate, p: Curre
             for s in body.sources
             if (s.provider_key == "demo") == c.is_demo
         ]
+    await db.commit()
+    await db.refresh(c)
+    return campaign_out(c, p.user.is_superuser)
+
+
+async def _checked_outreach(db, workspace_id: uuid.UUID, body: OutreachSetting) -> dict:  # noqa: ANN001
+    """The outreach setting to store. Automatic sending needs a mailbox whose test message went through."""
+    from app.services import outreach_mail as mail
+    from app.services.pitch import get_template
+
+    if body.template_id and await get_template(db, workspace_id, body.template_id) is None:
+        raise NotFound("Template not found")
+    if body.mode == "auto" and not mail.can_auto_send(await mail.stored(db, workspace_id)):
+        raise Conflict(
+            "Connect your mailbox and send a test message before turning on automatic sending",
+            code="mailbox_not_verified",
+        )
+    return {"mode": body.mode, "template_id": str(body.template_id) if body.template_id else None}
+
+
+@router.put("/{campaign_id}/outreach", response_model=CampaignOut, dependencies=[require_role(Role.ANALYST)])
+async def set_outreach(campaign_id: uuid.UUID, body: OutreachSetting, p: CurrentPrincipal, db: DB) -> CampaignOut:
+    """Change what happens to this campaign's leads. Leads it already delivered get a draft too (the writer has
+    not seen them while outreach was off)."""
+    c = await svc.get_campaign(db, p.workspace_id, campaign_id)
+    if c.is_demo and body.mode == "auto":
+        raise Conflict("Demo campaigns cannot send emails", code="demo")
+    old = c.outreach or {}
+    c.outreach = {**await _checked_outreach(db, p.workspace_id, body), "notified": old.get("notified", False)}
+    await audit(db, p, "campaign.outreach_set", "campaign", c.id, {"mode": body.mode})
     await db.commit()
     await db.refresh(c)
     return campaign_out(c, p.user.is_superuser)
