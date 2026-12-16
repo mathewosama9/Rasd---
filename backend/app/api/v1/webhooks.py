@@ -20,6 +20,7 @@ from app.models.enums import CrmStatus, Role
 from app.research.enrichment.normalize import business_domain
 from app.schemas.common import Message
 from app.services import webhooks as svc
+from app.services.leads import visible_business
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"], dependencies=[require_role(Role.ADMIN)])
 hooks_router = APIRouter(prefix="/hooks", tags=["webhooks"])
@@ -303,7 +304,10 @@ async def inbound(endpoint_id: uuid.UUID, request: Request, db: DB) -> Message:
         errors = exc.errors(include_url=False, include_context=False) if isinstance(exc, ValidationError) else None
         raise _inbound_error("Invalid body", "invalid_body", 422, {"errors": errors} if errors else None) from exc
 
-    stmt = select(Business).where(Business.workspace_id == e.workspace_id, Business.deleted_at.is_(None))
+    # Only leads the client holds: a business a campaign screened but did not deliver is not theirs to update.
+    stmt = select(Business).where(
+        Business.workspace_id == e.workspace_id, Business.deleted_at.is_(None), visible_business()
+    )
     if body.lead_id:
         stmt = stmt.where(Business.id == body.lead_id)
     else:

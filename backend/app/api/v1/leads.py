@@ -67,7 +67,7 @@ from app.services import campaigns as campaign_svc
 from app.services import credits as credit_svc
 from app.services import providers as provider_svc
 from app.services import webhooks as webhook_svc
-from app.services.leads import LeadFilters, delivered_contacts, get_business, paged_leads
+from app.services.leads import LeadFilters, delivered_contacts, get_business, paged_leads, visible_business
 from app.services.profile import get_profile, offering_map, offering_name
 from app.services.suppression import (
     apply_suppression,
@@ -220,7 +220,10 @@ async def bulk_action(body: BulkAction, p: CurrentPrincipal, db: DB) -> Message:
     rows = list(
         await db.scalars(
             select(Business).where(
-                Business.workspace_id == p.workspace_id, Business.id.in_(body.ids), Business.deleted_at.is_(None)
+                Business.workspace_id == p.workspace_id,
+                Business.id.in_(body.ids),
+                Business.deleted_at.is_(None),
+                visible_business(),  # never act on (or announce) a business only screened, not delivered
             )
         )
     )
@@ -641,7 +644,7 @@ async def update_contact(contact_id: uuid.UUID, body: ContactUpdate, p: CurrentP
     c = await db.scalar(
         select(BusinessContact)
         .join(Business, Business.id == BusinessContact.business_id)
-        .where(BusinessContact.id == contact_id, Business.workspace_id == p.workspace_id)
+        .where(BusinessContact.id == contact_id, Business.workspace_id == p.workspace_id, visible_business())
     )
     if c is None:
         raise NotFound("Contact not found")

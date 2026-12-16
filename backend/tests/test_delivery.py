@@ -307,3 +307,28 @@ async def test_unreachable_businesses_are_neither_counted_nor_charged(account, d
     assert got["delivered"] == 2 and got["no_contact"] == 6
     assert await balance(db, ws) == 48
     assert (await client.get(f"/api/v1/leads?campaign_id={camp['id']}")).json()["total"] == 2
+
+
+async def test_undelivered_businesses_cannot_be_reached_by_bulk_actions_or_inbound_webhooks(
+    account, db, dispatched, bar, app
+):
+    import httpx
+
+    from tests.test_webhooks import _endpoint, _signed
+
+    client, ws = account
+    await fund(db, ws, 50)
+    camp = await start(client, campaign_body("Shut", named("shut", good=1, weak=3), target_count=1, min_score=50))
+    await run_latest(camp["id"])
+    hidden = next(x for x in await leads_of(db, camp["id"]) if x.delivery == "ready")
+
+    r = await client.post("/api/v1/leads/bulk", json={"ids": [str(hidden.business_id)], "action": "set_status",
+                                                     "value": "won"})
+    assert r.status_code == 200
+    e, secret = await _endpoint(db, ws.id)
+    raw, headers = _signed(secret, {"lead_id": str(hidden.business_id), "crm_status": "won"})
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as anon:
+        r = await anon.post(f"/api/v1/hooks/{e.id}", content=raw, headers=headers)
+    assert r.status_code == 404 and r.json()["error"]["code"] == "lead_not_found"
+    business = await db.get(Business, hidden.business_id, populate_existing=True)
+    assert business.crm_status == "new"
