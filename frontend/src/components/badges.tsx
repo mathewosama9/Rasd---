@@ -4,6 +4,7 @@ import { FlaskConical } from "lucide-react";
 
 import { Badge, type BadgeTone } from "@/components/ui/primitives";
 import { useI18n } from "@/i18n/provider";
+import { cn } from "@/lib/utils";
 import type { CampaignStatus } from "@/types/api";
 
 const STATUS_TONE: Record<CampaignStatus, BadgeTone> = {
@@ -71,10 +72,10 @@ export function ProviderStatusBadge({ status }: { status: string }) {
   );
 }
 
-export function DemoBadge() {
+export function DemoBadge({ className }: { className?: string } = {}) {
   const { t } = useI18n();
   return (
-    <Badge tone="yellow" className="uppercase tracking-wide">
+    <Badge tone="yellow" className={cn("uppercase tracking-wide", className)}>
       <FlaskConical className="size-3" aria-hidden />
       {t.common.demoMode}
     </Badge>

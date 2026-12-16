@@ -12,6 +12,8 @@ const en = {
     leads: "Leads",
     suppression: "Do-not-contact list",
     more: "More",
+    /** Phone bottom bar: one short word fits a fifth of the screen. */
+    leadsTab: "Leads",
     settings: "Settings",
     billing: "Points & billing",
     admin: "Platform admin",
@@ -1631,6 +1633,7 @@ const ar: Dictionary = {
     leads: "العملاء المحتملون",
     suppression: "قائمة عدم التواصل",
     more: "المزيد",
+    leadsTab: "العملاء",
     settings: "الإعدادات",
     billing: "النقاط والدفع",
     admin: "إدارة المنصة",

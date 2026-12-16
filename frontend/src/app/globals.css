@@ -171,6 +171,12 @@ html[lang="en"] .font-display {
   * {
     border-color: var(--border);
   }
+  /* A grid with no column template on phones ("grid gap-4 lg:grid-cols-3") gets one implicit `auto` column,
+     which grows to its widest content: one long name or URL made every card wider than the screen and the
+     browser zoomed the whole page out. One shrinkable column instead; any grid-cols-* utility still wins. */
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 ::selection {

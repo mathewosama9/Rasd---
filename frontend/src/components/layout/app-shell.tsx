@@ -26,6 +26,7 @@ import {
   Users,
   Wallet,
   X,
+  Send,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -42,6 +43,7 @@ import { VerifyEmailBanner } from "@/features/auth/account-forms";
 import { ReviewDialog } from "@/features/dashboard/review";
 import { ImpersonationStrip } from "@/features/admin/ops";
 import { NotificationBell } from "@/features/notifications/bell";
+import { useDraftCounts } from "@/features/outreach/hooks";
 import { TelegramStrip } from "@/features/settings/telegram-strip";
 import { useBillingSummary, useMe } from "@/hooks/queries";
 import { hasSavedLocale, useI18n } from "@/i18n/provider";
@@ -84,8 +86,12 @@ function useSidebarCollapsed() {
 const NAV_PRIMARY = [
   { href: "/app", key: "overview", icon: LayoutDashboard },
   { href: "/app/leads", key: "leads", icon: Users },
+  { href: "/app/outreach", key: "outreach", icon: Send },
   { href: "/app/campaigns", key: "campaigns", icon: Radar },
 ] as const;
+
+// Phones keep four tabs in the bottom bar; outreach opens from "More".
+const NAV_OUTREACH = [{ href: "/app/outreach", key: "outreach", icon: Send }] as const;
 
 const NAV_SECONDARY = [
   { href: "/app/billing", key: "billing", icon: Wallet },
@@ -106,6 +112,7 @@ const TITLES: [prefix: string, key: NavItem["key"]][] = [
   ["/app/campaigns/new", "newCampaign"],
   ["/app/campaigns", "campaigns"],
   ["/app/leads", "leads"],
+  ["/app/outreach", "outreach"],
   ["/app/billing", "billing"],
   ["/app/settings", "settings"],
   ["/app/suppression", "suppression"],
@@ -142,6 +149,7 @@ function NavLinks({ onNavigate, collapsed = false, secondaryOnly = false }: { on
           {divider}
         </>
       )}
+      {secondaryOnly ? <NavGroup items={NAV_OUTREACH} onNavigate={onNavigate} collapsed={collapsed} /> : null}
       <NavGroup items={NAV_SECONDARY} onNavigate={onNavigate} collapsed={collapsed} />
     </nav>
   );
@@ -150,6 +158,8 @@ function NavLinks({ onNavigate, collapsed = false, secondaryOnly = false }: { on
 function NavGroup({ items, onNavigate, collapsed = false }: { items: readonly NavItem[]; onNavigate?: () => void; collapsed?: boolean }) {
   const pathname = usePathname();
   const { t } = useI18n();
+  // Emails waiting for review: the outreach item shows how many, so the queue is never forgotten.
+  const waiting = useDraftCounts().data?.pending_review ?? 0;
   return (
     <>
       {items.map(({ href, key, icon: Icon }) => {
@@ -170,7 +180,13 @@ function NavGroup({ items, onNavigate, collapsed = false }: { items: readonly Na
           >
             <Icon className={cn("size-4 shrink-0", active ? "text-signal-400" : "text-sidebar-muted group-hover:text-rasd-300")} />
             {collapsed ? null : t.nav[key]}
-            {active ? (
+            {key === "outreach" && waiting > 0 ? (
+              <span className={cn("rounded-full bg-signal-400 px-1.5 text-[10px] font-semibold leading-4 text-ink-900",
+                collapsed ? "absolute -top-0.5 end-0" : "ms-auto")}>
+                {waiting > 99 ? "99+" : waiting}
+              </span>
+            ) : null}
+            {active && !(key === "outreach" && waiting > 0 && !collapsed) ? (
               <span aria-hidden className={cn("size-1.5 rounded-full bg-signal-400", collapsed ? "absolute end-1 top-1" : "ms-auto")} />
             ) : null}
           </Link>
@@ -185,12 +201,12 @@ function BottomNav({ onMore }: { onMore: () => void }) {
   const pathname = usePathname();
   const { t } = useI18n();
   const tab = "flex min-h-14 flex-1 flex-col items-center justify-center gap-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
-  const link = (href: string, key: NavItem["key"], Icon: NavItem["icon"]) => {
+  const link = (href: string, key: NavItem["key"], Icon: NavItem["icon"], label: string = t.nav[key]) => {
     const active = isActive(pathname, href);
     return (
       <Link href={href} aria-current={active ? "page" : undefined} className={cn(tab, active ? "font-medium text-foreground" : "text-muted-foreground")}>
         <Icon className={cn("size-5", active && "text-rasd-600 dark:text-signal-400")} />
-        {t.nav[key]}
+        <span className="max-w-full truncate px-1">{label}</span>
       </Link>
     );
   };
@@ -200,7 +216,7 @@ function BottomNav({ onMore }: { onMore: () => void }) {
       className="fixed inset-x-0 bottom-0 z-40 flex items-stretch border-t bg-background/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
     >
       {link("/app", "overview", LayoutDashboard)}
-      {link("/app/leads", "leads", Users)}
+      {link("/app/leads", "leads", Users, t.nav.leadsTab)}
       <Link href="/app/campaigns/new" className={cn(tab, "text-foreground")} aria-label={t.nav.newCampaign}>
         <span className="-mt-6 flex size-12 items-center justify-center rounded-full bg-signal-400 text-ink-900 shadow-lg shadow-ink-900/20 ring-4 ring-background">
           <Plus className="size-6" />
@@ -210,7 +226,7 @@ function BottomNav({ onMore }: { onMore: () => void }) {
       {link("/app/campaigns", "campaigns", Radar)}
       <button type="button" onClick={onMore} className={cn(tab, "text-muted-foreground")}>
         <MoreHorizontal className="size-5" />
-        {t.nav.more}
+        <span className="max-w-full truncate px-1">{t.nav.more}</span>
       </button>
     </nav>
   );
@@ -330,7 +346,7 @@ function CreditBadge() {
       href="/app/billing"
       title={s.low_balance && !s.trial_expired && !s.awaiting_verification ? t.billing.lowBalance : undefined}
       className={cn(
-        "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium tabular-nums transition-colors md:hidden",
+        "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-medium tabular-nums transition-colors md:hidden",
         s.trial_expired
           ? "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300"
           : warn
@@ -375,7 +391,7 @@ function UserMenu() {
   return (
     <>
       <RMenu.Root dir={locale === "ar" ? "rtl" : "ltr"}>
-        <RMenu.Trigger className="flex items-center gap-2 rounded-full p-1 pe-2 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <RMenu.Trigger className="flex shrink-0 items-center gap-2 rounded-full p-1 sm:pe-2 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <span className="flex size-8 items-center justify-center rounded-full bg-ink-900 font-display text-xs font-semibold text-signal-400">
             {initials(name)}
           </span>
@@ -383,7 +399,7 @@ function UserMenu() {
             <span className="block max-w-36 truncate font-medium">{name}</span>
             <span className="block text-muted-foreground">{me?.role ? label(me.role) : null}</span>
           </span>
-          <ChevronDown className="size-3.5 text-muted-foreground" aria-hidden />
+          <ChevronDown className="hidden size-3.5 text-muted-foreground sm:block" aria-hidden />
         </RMenu.Trigger>
         <RMenu.Portal>
           <RMenu.Content align="end" sideOffset={8} className="z-50 w-60 rounded-xl border bg-card p-1.5 text-card-foreground shadow-xl">
@@ -422,14 +438,14 @@ function TopBar() {
   const { t } = useI18n();
   const { data: me } = useMe();
   return (
-    <header className="sticky top-0 z-30 flex h-14 items-center gap-3 border-b bg-background/85 px-4 backdrop-blur md:h-16 md:px-6">
+    <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b bg-background/85 px-3 backdrop-blur sm:gap-3 sm:px-4 md:h-16 md:px-6">
       {/* Phones navigate from the bottom bar; the top keeps only the brand, balance and account. */}
       <Link href="/app" className="md:hidden" aria-label={t.appName}>
         <LogoMark className="size-8" />
       </Link>
       <div className="min-w-0 flex-1 truncate text-sm font-medium text-muted-foreground">{me?.workspace_name}</div>
       <CreditBadge />
-      {me?.demo_mode ? <DemoBadge /> : null}
+      {me?.demo_mode ? <DemoBadge className="hidden sm:inline-flex" /> : null}
       <ThemeToggle className="hidden sm:inline-flex" />
       <NotificationBell />
       <UserMenu />
