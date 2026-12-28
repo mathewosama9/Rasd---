@@ -196,9 +196,9 @@ TEXT: dict[str, dict[str, tuple[str, str]]] = {
             "No other account shares their device, phone or email.",
         ),
         "ar": (
-            "تسجيل جديد محتاج مراجعة: {name}",
+            "تسجيل جديد يحتاج إلى مراجعة: {name}",
             "{email} · {phone}\nالشركة: {company} · الجنسية: {nationality} · IP: {ip}\n"
-            "مفيش حساب تاني بيشاركه نفس الجهاز أو الموبايل أو الإيميل.",
+            "لا يوجد حساب آخر يشترك معه في الجهاز أو الهاتف أو البريد.",
         ),
     },
     "admin_signup_suspicious": {
@@ -208,9 +208,9 @@ TEXT: dict[str, dict[str, tuple[str, str]]] = {
             "Shares traits with {matches} other account(s):\n{reasons_en}",
         ),
         "ar": (
-            "⚠️ حساب مشتبه إنه مكرر: {name}",
+            "⚠️ حساب مشتبه بتكراره: {name}",
             "{email} · {phone}\nالشركة: {company} · الجنسية: {nationality} · IP: {ip}\n"
-            "بيشارك بيانات مع {matches} حساب تاني:\n{reasons_ar}",
+            "يشترك في بيانات مع {matches} حساب آخر:\n{reasons_ar}",
         ),
     },
     "admin_new_payment": {

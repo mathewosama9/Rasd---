@@ -94,11 +94,14 @@ async def _items(db, rows: list[tuple[OutreachDraft, Business, str | None]]) -> 
 
 
 async def _own(db, workspace_id: uuid.UUID, draft_id: uuid.UUID) -> tuple[OutreachDraft, Business]:  # noqa: ANN001
+    """This workspace's draft, locked until the commit: the automatic sender skips a draft being changed here, and a
+    change waits for (then sees) the status another request or the sender gave it."""
     row = (
         await db.execute(
             select(OutreachDraft, Business)
             .join(Business, Business.id == OutreachDraft.business_id)
             .where(OutreachDraft.id == draft_id, Business.workspace_id == workspace_id, Business.deleted_at.is_(None))
+            .with_for_update(of=OutreachDraft)
         )
     ).first()
     if row is None:
@@ -120,11 +123,16 @@ async def list_drafts(
     page: int = Query(1, ge=1),
     page_size: int = Query(25, ge=1, le=100),
 ) -> Page[QueueItem]:
+    statuses = (svc.APPROVED, svc.SENDING) if status == svc.APPROVED else (status,)
     q = (
         select(OutreachDraft, Business, Campaign.name)
         .join(Business, Business.id == OutreachDraft.business_id)
         .outerjoin(Campaign, Campaign.id == OutreachDraft.campaign_id)
-        .where(Business.workspace_id == p.workspace_id, Business.deleted_at.is_(None), OutreachDraft.status == status)
+        .where(
+            Business.workspace_id == p.workspace_id,
+            Business.deleted_at.is_(None),
+            OutreachDraft.status.in_(statuses),
+        )
     )
     if campaign_id is not None:
         q = q.where(OutreachDraft.campaign_id == campaign_id)
@@ -248,6 +256,7 @@ async def bulk_drafts(body: BulkIn, p: CurrentPrincipal, db: DB) -> BulkOut:
                 Business.workspace_id == p.workspace_id,
                 OutreachDraft.status.in_((svc.PENDING, svc.FAILED)),
             )
+            .with_for_update(of=OutreachDraft)
         )
     ).all()
     now = datetime.now(UTC)
@@ -287,6 +296,8 @@ async def delete_draft(draft_id: uuid.UUID, p: CurrentPrincipal, db: DB) -> Mess
     d, _ = await _own(db, p.workspace_id, draft_id)
     if d.status == svc.SENT:
         raise Conflict("A sent email stays in the record", code="sent")
+    if d.status == svc.SENDING:
+        raise Conflict("This email is being sent", code="not_editable")
     await db.delete(d)
     await db.commit()
     return Message(message="Draft deleted")

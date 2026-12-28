@@ -141,7 +141,7 @@ class GoogleMapsProvider:
         state = self.state(ctx)
         if state.status != ProviderStatus.CONNECTED:
             return state
-        session = self._factory("SA")
+        session = self._factory("SA") if self._factory else BrowserSession("SA")
         try:
             _, html = await session.open(MAPS_SEARCH.format(q="dentist+Riyadh", gl="sa"), wait_for=MAPS["feed"])
             n = len(maps_place_links(html))

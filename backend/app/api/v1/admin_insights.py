@@ -3,10 +3,11 @@
 Read-only. Revenue is what admins approved from manual top-ups; costs are what providers billed the platform.
 """
 
+import uuid
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Query
-from sqlalchemy import and_, func, select
+from sqlalchemy import func, or_, select
 
 from app.api.deps import DB, SuperPrincipal
 from app.api.v1.admin_ops import health_summary
@@ -265,13 +266,17 @@ async def usage(p: SuperPrincipal, db: DB, days: int = Query(30, ge=1, le=365)) 
     revenue = (
         select(
             TopUpRequest.workspace_id.label("ws"),
+            TopUpRequest.currency,
             func.sum(TopUpRequest.amount).label("amount"),
-            func.max(TopUpRequest.currency).label("currency"),
         )
         .where(TopUpRequest.status == TopUpStatus.APPROVED, TopUpRequest.reviewed_at >= since)
-        .group_by(TopUpRequest.workspace_id)
-        .subquery()
+        .group_by(TopUpRequest.workspace_id, TopUpRequest.currency)
+        .order_by(TopUpRequest.currency)
     )
+    paid: dict[uuid.UUID, list[dict]] = {}
+    for ws, currency, amount in (await db.execute(revenue)).all():
+        if amount > 0:
+            paid.setdefault(ws, []).append({"currency": currency, "amount": float(amount)})
     rows = (
         await db.execute(
             select(
@@ -281,23 +286,20 @@ async def usage(p: SuperPrincipal, db: DB, days: int = Query(30, ge=1, le=365)) 
                 func.coalesce(credits.c.credits, 0),
                 func.coalesce(discovery.c.cost, 0.0),
                 func.coalesce(analysis.c.cost, 0.0) + func.coalesce(drafts.c.cost, 0.0),
-                func.coalesce(revenue.c.amount, 0),
-                revenue.c.currency,
             )
             .outerjoin(credits, credits.c.ws == Workspace.id)
             .outerjoin(discovery, discovery.c.ws == Workspace.id)
             .outerjoin(analysis, analysis.c.ws == Workspace.id)
             .outerjoin(drafts, drafts.c.ws == Workspace.id)
-            .outerjoin(revenue, revenue.c.ws == Workspace.id)
             .where(
                 Workspace.deleted_at.is_(None),
-                and_(
+                or_(
                     func.coalesce(credits.c.credits, 0)
                     + func.coalesce(discovery.c.cost, 0)
                     + func.coalesce(analysis.c.cost, 0)
                     + func.coalesce(drafts.c.cost, 0)
-                    + func.coalesce(revenue.c.amount, 0)
-                    > 0
+                    > 0,
+                    Workspace.id.in_(paid),
                 ),
             )
             .order_by(func.coalesce(credits.c.credits, 0).desc())
@@ -312,8 +314,7 @@ async def usage(p: SuperPrincipal, db: DB, days: int = Query(30, ge=1, le=365)) 
             "credits_used": int(cr),
             "discovery_cost_usd": round(float(dc), 4),
             "ai_cost_usd": round(float(ac), 4),
-            "revenue": float(rv),
-            "currency": cur,
+            "revenue": paid.get(wid, []),
         }
-        for wid, name, exempt, cr, dc, ac, rv, cur in rows
+        for wid, name, exempt, cr, dc, ac in rows
     ]

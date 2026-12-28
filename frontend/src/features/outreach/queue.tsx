@@ -126,6 +126,7 @@ function DraftCard({ item, selected, onSelect, canEdit }: { item: QueueItem; sel
           <div className="flex flex-wrap items-center gap-1.5">
             {item.edited ? <Badge tone="indigo">{h.edited}</Badge> : null}
             {item.status === "approved" && item.send_after ? <Badge tone="yellow">{h.scheduledFor.replace("{time}", formatTime(item.send_after, locale))}</Badge> : null}
+            {item.status === "sending" ? <Badge tone="yellow">{h.sending}</Badge> : null}
             {item.status === "sent" && item.sent_at ? <Badge tone="green">{h.sentAt.replace("{time}", formatTime(item.sent_at, locale))}</Badge> : null}
             {item.status === "failed" ? <Badge tone="red">{h.failedReason.replace("{reason}", t.outreach.reasons[item.error ?? ""] ?? item.error ?? "")}</Badge> : null}
           </div>

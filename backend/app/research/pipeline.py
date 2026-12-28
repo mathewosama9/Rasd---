@@ -675,6 +675,9 @@ class CampaignPipeline:
             await self._set_status(CampaignStatus.DISCOVERING, Stage.DISCOVERY)
             candidates = await self.stage_discovery()
             await self.stage_persist_candidates(candidates)
+            # Only now: a stop between searching and saving must search again, the results were only in memory.
+            self._set_checkpoint(unsaved_sources=[])
+            await self._complete_stage(Stage.DISCOVERY)
         if not self.settings["enrichment"]:
             await self._classify_listings()
         elif not self._stage_done(Stage.CONTACT_ENRICHMENT):
@@ -740,6 +743,7 @@ class CampaignPipeline:
         sources = sorted(self.campaign.sources, key=lambda s: s.provider_key)
         if not sources:
             raise StopRun("No discovery sources selected", CampaignStatus.FAILED, "no_sources")
+        await self._reopen_unsaved(sources)
         for source in sources:
             if source.status == "done":
                 continue
@@ -819,6 +823,7 @@ class CampaignPipeline:
                 self._set_checkpoint(
                     providers_succeeded=True,
                     discovered=int(self.checkpoint.get("discovered", 0)) + len(found),
+                    unsaved_sources=[*self.checkpoint.get("unsaved_sources", []), key],
                     recent_found=(self.checkpoint.get("recent_found", []) + [c.name[:80] for c in found])[-12:],
                 )
                 if not self.campaign.is_demo:
@@ -859,8 +864,23 @@ class CampaignPipeline:
                     p={"provider": key, "error": str(exc)[:300]},
                 )
             await self.db.commit()
-        await self._complete_stage(Stage.DISCOVERY)
         return all_candidates
+
+    async def _reopen_unsaved(self, sources: list[CampaignSource]) -> None:
+        """Sources that were searched before a pause, cancel or crash but whose results were not saved yet: search
+        them again (and do not count them twice). Saving skips what already reached the campaign."""
+        unsaved = set(self.checkpoint.get("unsaved_sources", []))
+        if not unsaved:
+            return
+        lost = 0
+        for source in sources:
+            if source.provider_key in unsaved and source.status == "done":
+                source.status = "pending"
+                lost += source.results_count or 0
+        self._set_checkpoint(
+            unsaved_sources=[], discovered=max(0, int(self.checkpoint.get("discovered", 0)) - lost)
+        )
+        await self.db.commit()
 
     async def _call_with_retries(self, key: str, fn: Any) -> Any:
         for attempt in range(1, MAX_PROVIDER_ATTEMPTS + 1):
@@ -1559,6 +1579,8 @@ class CampaignPipeline:
                 if isinstance(res, BaseException):
                     lead.processing_error = f"enrichment: {type(res).__name__}: {res}"[:500]
                     if not await self._keep_kind(lead, business, None):
+                        continue
+                    if not await self._keep_in_place(lead, business, None):
                         continue
                     await self._classify(lead, business)  # its listing contacts may still reach it
                     lead.enriched = True

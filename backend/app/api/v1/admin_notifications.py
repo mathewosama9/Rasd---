@@ -105,7 +105,7 @@ async def test_email(p: SuperPrincipal) -> Message:
     if not mailer.configured():
         raise AppError("SMTP is not configured on the server (SMTP_HOST / SMTP_FROM)", code="smtp_not_configured")
     lang = "ar" if p.user.locale == "ar" else "en"
-    text = "رسالة تجريبية من رصد: الإيميل شغال." if lang == "ar" else "Test email from Rasd: email delivery works."
+    text = "رسالة تجريبية من رصد: يعمل البريد الإلكتروني بشكل صحيح." if lang == "ar" else "Test email from Rasd: email delivery works."
     if not await mailer.send_email(p.user.email, "Rasd test email", text, email_layout(lang, text)):
         raise AppError("The SMTP server did not accept the email; check the server log", code="smtp_failed")
     return Message(message=f"Sent to {p.user.email}")

@@ -442,7 +442,7 @@ async def sources_status(campaign_id: uuid.UUID, p: CurrentPrincipal, db: DB) ->
                 "name": info.name,
                 "status": s.status,
                 "results_count": s.results_count,
-                "last_error": s.last_error,
+                "last_error": s.last_error if p.user.is_superuser else None,
             }
         )
     return out

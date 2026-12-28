@@ -180,11 +180,11 @@ function DraftView({ d }: { d: Draft }) {
 }
 
 function PitchSection({ lead }: { lead: LeadDetail }) {
-  const { t, locale, label } = useI18n();
+  const { t, label } = useI18n();
   const profile = useProfile();
   const qc = useQueryClient();
-  // Empty tone / length: the workspace's writing style decides (Outreach → settings).
-  const [opts, setOpts] = useState({ language: locale as string, tone: "", length: "", service: "" });
+  // Drafts are always written in Arabic (the server decides). Empty tone / length: the workspace's writing style decides (Outreach → settings).
+  const [opts, setOpts] = useState({ tone: "", length: "", service: "" });
   const gen = useMutation({
     mutationFn: () => api<Draft>(`/leads/${lead.business.id}/pitch`, {
       method: "POST",
@@ -200,10 +200,6 @@ function PitchSection({ lead }: { lead: LeadDetail }) {
         <p className="flex items-center gap-2 rounded-md bg-destructive/10 p-3 text-xs text-destructive"><Ban className="size-4" /> {t.leads.suppressed}</p>
       ) : (
         <div className="mb-4 flex flex-wrap gap-2">
-          <Select aria-label={t.leads.draftLanguage} className="w-28" value={opts.language} onChange={(e) => setOpts({ ...opts, language: e.target.value })}>
-            <option value="en">English</option>
-            <option value="ar">العربية</option>
-          </Select>
           <Select aria-label={t.leads.tone} className="w-36" value={opts.tone} onChange={(e) => setOpts({ ...opts, tone: e.target.value })}>
             <option value="">{t.outreachHub.style.fromStyle}</option>
             {["professional", "friendly", "concise", "consultative"].map((x) => <option key={x} value={x}>{label(x)}</option>)}

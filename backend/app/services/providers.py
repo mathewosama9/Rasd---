@@ -1,4 +1,4 @@
-"""Provider configuration: credentials (env > encrypted DB), enable flags, status, usage and rate limits."""
+"""Provider configuration: credentials (encrypted DB > env), enable flags, status, usage and rate limits."""
 
 import json
 import logging

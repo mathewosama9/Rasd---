@@ -3,7 +3,8 @@
 import uuid
 
 import httpx
-from sqlalchemy import select
+import pytest
+from sqlalchemy import select, update
 
 from app.models import Business, BusinessContact, CampaignLead, JobEvent
 from app.models.enums import Role
@@ -234,6 +235,54 @@ async def test_pause_mid_run_and_resume_from_checkpoint(client, dispatched, db, 
     after = (await client.get(f"/api/v1/campaigns/{camp['id']}")).json()["stats"]
     assert after["unique_leads"] == detail["stats"]["unique_leads"]  # no re-discovery after resume
     assert after["scored"] == after["unique_leads"]
+
+
+@pytest.mark.parametrize("again", ["resume", "retry"])
+async def test_a_stop_before_the_results_are_saved_loses_nothing(client, dispatched, db, monkeypatch, again):
+    from app.models import Campaign
+    from app.research import pipeline
+
+    async def stats(campaign_id):  # as stored: customers are not shown every count
+        return await db.scalar(select(Campaign.stats).where(Campaign.id == uuid.UUID(campaign_id)))
+
+    whole = await create(client)
+    await run_latest(whole["id"])
+    expected = await stats(whole["id"])
+
+    camp = await create(client)
+    original = pipeline.CampaignPipeline.stage_persist_candidates
+
+    async def stop(self, candidates):
+        c = await self.db.get(Campaign, self.campaign.id)
+        c.status = "paused" if again == "resume" else "cancelled"
+        await self.db.commit()
+        await self.check_control()
+
+    monkeypatch.setattr(pipeline.CampaignPipeline, "stage_persist_candidates", stop)
+    assert await run_latest(camp["id"]) in ("paused", "cancelled")
+    monkeypatch.setattr(pipeline.CampaignPipeline, "stage_persist_candidates", original)
+    assert (await client.post(f"/api/v1/campaigns/{camp['id']}/{again}")).status_code == 200
+    assert await run_latest(camp["id"]) == "completed"
+    got = await stats(camp["id"])
+    assert got["unique_leads"] == expected["unique_leads"] > 0
+    assert got["discovered"] == expected["discovered"] > 0  # searched again, not counted twice
+
+
+async def test_source_errors_are_only_shown_to_the_platform_admin(client, owner, dispatched, db):
+    from app.models import CampaignSource
+
+    camp = await create(client, start=False)
+    await db.execute(
+        update(CampaignSource)
+        .where(CampaignSource.campaign_id == uuid.UUID(camp["id"]))
+        .values(last_error="secret provider detail")
+    )
+    await db.commit()
+    url = f"/api/v1/campaigns/{camp['id']}/sources/status"
+    assert (await client.get(url)).json()[0]["last_error"] is None
+    owner[0].is_superuser = True
+    await db.commit()
+    assert (await client.get(url)).json()[0]["last_error"] == "secret provider detail"
 
 
 async def test_real_campaign_with_missing_credentials_is_honest(client, dispatched, db):

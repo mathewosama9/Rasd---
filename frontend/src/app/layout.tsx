@@ -14,7 +14,7 @@ const plexMono = IBM_Plex_Mono({ variable: "--font-plex-mono", subsets: ["latin"
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: { default: "رصد · رادار العملاء", template: "%s · رصد" },
-  description: "رصد يلاقي الشركات اللي محتاجة خدمتك، ويجمع أرقامها وواتسابها، ويقولك ليه كل واحدة محتاجاك.",
+  description: "رصد يجد الشركات التي تحتاج إلى خدمتك، ويجمع أرقامها وواتسابها، ويوضح لك لماذا تحتاجك كل واحدة منها.",
   applicationName: "Rasd",
 };
 

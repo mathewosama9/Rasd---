@@ -107,7 +107,7 @@ function BusinessProfileForm({ data, canEdit }: { data: Profile; canEdit: boolea
             <div key={o.id ?? `new-${i}`} className="grid gap-2 rounded-md border p-3 sm:grid-cols-[1fr_1.4fr_1fr_auto]">
               <Input aria-label={b.offeringName} placeholder={b.offeringName} disabled={!canEdit} value={o.name} onChange={(e) => offering(i, { name: e.target.value })} />
               <Input aria-label={b.offeringDesc} placeholder={b.offeringDesc} disabled={!canEdit} value={o.description} onChange={(e) => offering(i, { description: e.target.value })} />
-              <Input aria-label={b.keywords} placeholder={b.keywords} disabled={!canEdit} value={joinList(o.keywords)} onChange={(e) => offering(i, { keywords: splitList(e.target.value) })} />
+              <ListInput aria-label={b.keywords} placeholder={b.keywords} disabled={!canEdit} value={o.keywords} onChange={(v) => offering(i, { keywords: v })} />
               {canEdit ? (
                 <Button variant="ghost" size="sm" aria-label={b.remove} onClick={() => set("offerings", form.offerings.filter((_, j) => j !== i))}>
                   <Trash2 />
@@ -203,11 +203,19 @@ function BusinessProfileForm({ data, canEdit }: { data: Profile; canEdit: boolea
 function ListField({
   id, label, hint, value, disabled, onChange,
 }: { id: string; label: string; hint: string; value: string[]; disabled: boolean; onChange: (v: string[]) => void }) {
-  // Kept as typed while editing; the list is derived on every change.
-  const [text, setText] = useState(joinList(value));
   return (
     <Field label={label} htmlFor={id} hint={hint}>
-      <Input id={id} disabled={disabled} value={text} onChange={(e) => { setText(e.target.value); onChange(splitList(e.target.value)); }} />
+      <ListInput id={id} disabled={disabled} value={value} onChange={onChange} />
     </Field>
   );
+}
+
+function ListInput({
+  value, onChange, ...props
+}: Omit<React.ComponentProps<typeof Input>, "value" | "onChange"> & { value: string[]; onChange: (v: string[]) => void }) {
+  // Kept as typed while editing (a list would drop the comma or space just typed); the list is derived on every
+  // change. A list changed from outside, such as another row moving up into this one, replaces the text.
+  const [text, setText] = useState(joinList(value));
+  const same = joinList(splitList(text)).toLowerCase() === joinList(value).toLowerCase(); // country codes are uppercased
+  return <Input {...props} value={same ? text : joinList(value)} onChange={(e) => { setText(e.target.value); onChange(splitList(e.target.value)); }} />;
 }

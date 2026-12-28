@@ -291,7 +291,7 @@ async def retry_failures(db: AsyncSession, campaign: Campaign) -> CampaignRun:
     carried = {
         k: v
         for k, v in ((prev.checkpoint if prev else {}) or {}).items()
-        if k in ("discovered", "duplicates_removed", "demo_profiles", "providers_succeeded")
+        if k in ("discovered", "duplicates_removed", "demo_profiles", "providers_succeeded", "unsaved_sources")
     }
     run.checkpoint = carried
     campaign.status = CampaignStatus.QUEUED

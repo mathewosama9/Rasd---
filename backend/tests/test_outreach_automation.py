@@ -6,9 +6,9 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
-from app.models import Campaign, CampaignLead, Notification, OutreachDraft
+from app.models import Business, Campaign, CampaignLead, Notification, OutreachDraft
 from app.services import drafts as drafts_svc
 from app.services import mailer
 from app.services import outreach_mail as mail
@@ -215,6 +215,67 @@ async def test_a_refused_login_pauses_automatic_sending_and_keeps_the_draft(
     assert (await drafts_svc.send_due(db, now=later))["waiting"] == 1  # no retry against a refusing mailbox
     notes = (await db.scalars(select(Notification).where(Notification.kind == "outreach_paused"))).all()
     assert notes
+    # The mailbox works again: the same email goes out, once.
+    monkeypatch.setattr(mailer, "_send_sync", lambda msg, cfg=None: sent.append((msg, cfg)))
+    await client.post("/api/v1/outreach/mailbox/test")
+    sent.clear()
+    assert (await drafts_svc.send_due(db, now=later))["sent"] == 1 and len(sent) == 1
+
+
+async def _approved(client, db, owner, sent):  # noqa: F811
+    """One lead with an approved email whose cancel window has passed at the returned time."""
+    await _verified(client, sent)
+    c = await _campaign(db, owner[1].id, "auto")
+    b, _ = await _lead(db, owner[1].id)
+    await _delivered(db, c, b)
+    await drafts_svc.write_due(db)
+    return b, datetime.now(UTC) + timedelta(hours=1)
+
+
+async def test_an_error_after_the_mailbox_took_the_message_never_sends_it_twice(
+    client, db, owner, sent, monkeypatch  # noqa: F811
+):
+    b, later = await _approved(client, db, owner, sent)
+    bid = b.id
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("the database went away")
+
+    monkeypatch.setattr(pitch_svc, "learn_from_edit", broken)  # runs after the SMTP server accepted the message
+    assert (await drafts_svc.send_due(db, now=later))["failed"] == 1
+    assert (await drafts_svc.send_due(db, now=later))["failed"] == 0
+    assert len(sent) == 1
+    [d] = await _drafts(db, bid)
+    assert d.status == "failed" and d.error == "unconfirmed"
+    assert len(await _activities(db, await db.get(Business, bid), "email_failed")) == 1  # counts in the daily limit
+
+
+async def test_an_email_interrupted_while_sending_is_reported_not_resent(client, db, owner, sent):  # noqa: F811
+    b, later = await _approved(client, db, owner, sent)
+    [d] = await _drafts(db, b)
+
+    async def claimed(minutes: int) -> None:
+        at = datetime.now(UTC) - timedelta(minutes=minutes)
+        await db.execute(
+            update(OutreachDraft).where(OutreachDraft.id == d.id).values(status="sending", updated_at=at)
+        )
+        await db.commit()
+
+    await claimed(1)  # another worker may still be on it
+    await drafts_svc.send_due(db, now=later)
+    assert (await _drafts(db, b))[0].status == "sending"
+    # The customer sees it among the scheduled ones and can no longer change it.
+    assert (await client.get("/api/v1/outreach/drafts/counts")).json()["approved"] == 1
+    items = (await client.get("/api/v1/outreach/drafts", params={"status": "approved"})).json()["items"]
+    assert [i["status"] for i in items] == ["sending"]
+    for path in ("approve", "skip", "cancel"):
+        assert (await client.post(f"/api/v1/outreach/drafts/{d.id}/{path}")).status_code == 409
+    assert (await client.delete(f"/api/v1/outreach/drafts/{d.id}")).status_code == 409
+
+    await claimed(30)  # the worker died
+    await drafts_svc.send_due(db, now=later)
+    [d] = await _drafts(db, b)
+    assert d.status == "failed" and d.error == "unconfirmed" and sent == []
 
 
 async def test_the_daily_limit_postpones_to_tomorrow(client, db, owner, sent, monkeypatch):  # noqa: F811

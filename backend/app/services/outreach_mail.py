@@ -9,7 +9,7 @@ import re
 import uuid
 from datetime import UTC, datetime
 from email.message import EmailMessage
-from email.utils import formataddr, make_msgid
+from email.utils import format_datetime, formataddr, make_msgid
 
 from sqlalchemy import func, select
 from sqlalchemy import text as sql
@@ -20,7 +20,7 @@ from app.core.ratelimit import TooManyRequests, enforce
 from app.core.safe_http import UnsafeURLError, public_addresses
 from app.models import Business, OutreachActivity
 from app.services import credits as credit_svc
-from app.services import mailer
+from app.services import mailer, sent_folder
 from app.services import providers as provider_svc
 from app.services.outreach import EMAIL_FAILED, SENT_EMAIL
 
@@ -178,13 +178,15 @@ def safe_address(value: str) -> str | None:
 
 
 async def send(cfg: mailer.SmtpConfig, to: str, subject: str, body: str, reply_to: str | None = None) -> str:
-    """Send one plain-text message; returns its Message-ID. Raises SendFailed with a short reason."""
+    """Send one plain-text message and keep a copy in the Sent folder; returns its Message-ID.
+    Raises SendFailed with a short reason."""
     if safe_address(to) is None:
         raise SendFailed("recipient")
     msg = EmailMessage()
     msg["From"] = cfg.from_addr
     msg["To"] = to
     msg["Subject"] = mailer._one_line(subject)  # noqa: SLF001 - same header hygiene as platform mail
+    msg["Date"] = format_datetime(datetime.now(UTC))
     message_id = make_msgid(domain=(cfg.from_addr.rsplit("@", 1)[-1].rstrip(">") or None))
     msg["Message-ID"] = message_id
     if reply_to:
@@ -198,6 +200,7 @@ async def send(cfg: mailer.SmtpConfig, to: str, subject: str, body: str, reply_t
         reason = _reason(exc)
         log.warning("outreach email failed", extra={"reason": reason, "error_type": type(exc).__name__})
         raise SendFailed(reason) from exc
+    await sent_folder.save_copy(cfg, msg)
     return message_id
 
 
