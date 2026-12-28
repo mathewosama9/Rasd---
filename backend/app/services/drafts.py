@@ -563,7 +563,8 @@ async def _send_one(db: AsyncSession, draft: OutreachDraft, next_at: datetime) -
 
 async def send_due(db: AsyncSession, now: datetime | None = None) -> dict[str, int]:
     """One tick of the queue: at most one email for each workspace, when its pause is over and today's number is not
-    reached. Drafts stay approved (and wait) while a mailbox is missing, untested or paused."""
+    reached. Drafts stay approved (and wait) while a mailbox is missing, untested or paused, or while the platform
+    admin has suspended the workspace."""
     now = now or datetime.now(UTC)
     await _settle_stuck(db)
     result = dict.fromkeys(
@@ -585,9 +586,9 @@ async def send_due(db: AsyncSession, now: datetime | None = None) -> dict[str, i
 
 
 async def _tick(db: AsyncSession, workspace_id: uuid.UUID, now: datetime) -> str:
-    if not mail.can_auto_send(await mail.stored(db, workspace_id)):
-        return "waiting"
     ws = await db.get(Workspace, workspace_id, populate_existing=True)
+    if ws.suspended_at or ws.deleted_at or not mail.can_auto_send(await mail.stored(db, workspace_id)):
+        return "waiting"
     hours = ws.outreach_hours
     if ws.outreach_next_at and ws.outreach_next_at > now:
         return "resting"

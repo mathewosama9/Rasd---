@@ -115,6 +115,14 @@ async def test_workspaces_do_not_wait_for_each_other(app, client, db, owner, mai
     assert (await svc.send_due(db, now=TUESDAY))["sent"] == 2
 
 
+async def test_a_suspended_workspace_sends_nothing_until_it_is_restored(client, db, owner, mailbox):
+    await _queue(client, db, owner[1].id, 1)
+    await _set_ws(db, owner[1].id, suspended_at=datetime.now(UTC))
+    assert (await svc.send_due(db, now=TUESDAY))["waiting"] == 1 and mailbox == []
+    await _set_ws(db, owner[1].id, suspended_at=None)
+    assert (await svc.send_due(db, now=TUESDAY))["sent"] == 1
+
+
 # ---------------------------------------------------------------- the client's hours
 
 
