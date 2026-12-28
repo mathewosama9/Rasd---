@@ -228,7 +228,7 @@ async def test_mx_check_detects_domains_without_mail(monkeypatch):
     import dns.asyncresolver
     import dns.resolver
 
-    from app.research.enrichment.email_check import domain_accepts_mail
+    from app.research.enrichment.email_check import check_domains, domain_accepts_mail
 
     class Rec:
         def __init__(self, exchange):
@@ -242,9 +242,18 @@ async def test_mx_check_detects_domains_without_mail(monkeypatch):
                 return [Rec("mail.good.sa.")]
             if domain == "nullmx.sa" and rtype == "MX":
                 return [Rec(".")]
+            if domain == "website-only.sa" and rtype == "MX":
+                raise dns.resolver.NoAnswer()  # it has a website (an A record), but no mail server
+            if domain == "website-only.sa":
+                return [Rec("1.2.3.4")]
+            if domain == "slow.sa":
+                raise dns.resolver.LifetimeTimeout(timeout=5, errors=[])
             raise dns.resolver.NXDOMAIN()
 
     monkeypatch.setattr(dns.asyncresolver, "Resolver", FakeResolver)
+    assert await check_domains({"good.sa", "website-only.sa", "slow.sa"}) == {
+        "good.sa": True, "website-only.sa": False, "slow.sa": None
+    }
     cache: dict = {}
     assert await domain_accepts_mail("good.sa", cache) is True
     assert await domain_accepts_mail("nullmx.sa", cache) is False

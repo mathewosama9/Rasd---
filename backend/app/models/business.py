@@ -193,13 +193,16 @@ class OutreachDraft(UUIDPk, Timestamps, Base):
     provider: Mapped[str] = mapped_column(String(32))
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
     # The review queue (services/drafts.py). A draft written by hand on the lead page stays "draft"; one written
-    # after a campaign delivered the lead waits for review ("pending_review") or is already approved (auto mode,
-    # sent once `send_after` passes, which leaves the customer a window to cancel).
+    # after a campaign delivered the lead waits for review ("pending_review") or is already approved (auto mode).
+    # Approved emails leave one at a time, oldest `approved_at` first, never before `send_after` (auto mode sets it
+    # later, which leaves the customer a window to cancel).
     status: Mapped[str] = mapped_column(String(16), default="draft", server_default="draft", index=True)
     campaign_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("campaigns.id", ondelete="SET NULL"), index=True)
     contact_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("business_contacts.id", ondelete="SET NULL"))
     template_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("outreach_templates.id", ondelete="SET NULL"))
+    approved_at: Mapped[datetime | None]
     send_after: Mapped[datetime | None] = mapped_column(index=True)
+    follow_up_days: Mapped[int | None] = mapped_column(Integer)  # chosen when it was queued; None = the default
     sent_at: Mapped[datetime | None]
     error: Mapped[str | None] = mapped_column(String(32))
     approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))

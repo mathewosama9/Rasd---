@@ -52,7 +52,7 @@ kit's outlined SVGs (`frontend/src/components/brand/`), never «رصد» typed i
 | Area | Status |
 |---|---|
 | Auth (argon2, JWT httpOnly cookie, CSRF double-submit, roles owner/admin/analyst/viewer, workspace isolation, audit log, rate limiting) | ✅ working, tested |
-| PostgreSQL schema (40 tables), Alembic migrations `0001`–`0024` | ✅ |
+| PostgreSQL schema (40 tables), Alembic migrations `0001`–`0025` | ✅ |
 | Campaign CRUD, start/pause/resume/cancel/retry/duplicate/delete, runs, events, estimate, NL→spec | ✅ tested |
 | Celery pipeline with checkpoints, retries/backoff, budget & runtime caps, stalled-run recovery, retention job | ✅ tested |
 | Live monitor: SSE (Redis pub/sub) + polling fallback + stall watchdog | ✅ verified in browser |
@@ -70,7 +70,7 @@ kit's outlined SVGs (`frontend/src/components/brand/`), never «رصد» typed i
 | Public social profile enrichment (Instagram, Facebook, Snapchat, TikTok, LinkedIn) | ✅ tested; **live**: Instagram & Facebook return data, Snapchat/TikTok/LinkedIn often show a login wall or challenge (recorded as *not accessible*) |
 | AI analysis (DeepSeek, Anthropic or OpenAI; `AI_PROVIDER` picks) + rule-based fallback clearly labelled. **DeepSeek verified live** (~$0.01 per lead at the configured price estimate) | ✅ code complete; live Claude calls need `ANTHROPIC_API_KEY` (not exercised in tests) |
 | Pitch drafts in Arabic (AI or labelled template) with an opt-out line | ✅ |
-| Outreach email from the customer's own mailbox: review queue, daily limits, optional automatic sending. A copy of each email is kept in the mailbox's Sent folder (over IMAP). A send that cannot be confirmed is marked failed and never repeated automatically | ✅ tested with SMTP mocked |
+| Outreach email from the customer's own mailbox: review queue, optional automatic sending. Approved emails wait in a sending queue: one at a time with a random pause, in the client's office hours (or any time, a workspace setting), 10 a day in the first week growing to the platform limit. Addresses whose domain has no MX record are refused. A copy of each email is kept in the mailbox's Sent folder (over IMAP). A send that cannot be confirmed is marked failed and never repeated automatically | ✅ tested with SMTP mocked |
 | Leads CRM: search, filters, sort, pagination, bulk actions, tags, notes, manual add, edit, suppression | ✅ |
 | Exports CSV (UTF-8 BOM) / XLSX + campaign summary sheet / Google Sheets (service account) | ✅ CSV/XLSX tested; Sheets needs credentials |
 | Dashboard (live DB metrics, charts), wizard, monitor, lead detail (10 sections), settings, suppression | ✅ |

@@ -13,7 +13,7 @@ import type { Dictionary } from "@/i18n/dictionaries";
 import { useI18n } from "@/i18n/provider";
 import { api, ApiError } from "@/lib/api";
 import { formatDate } from "@/lib/utils";
-import type { Contact, LeadDetail, LeadRow, Mailbox, Page } from "@/types/api";
+import type { Contact, LeadDetail, LeadRow, Mailbox, Page, QueuedEmail } from "@/types/api";
 
 export const MAILBOX_SETTINGS = "/app/settings?tab=mailbox";
 
@@ -86,16 +86,18 @@ export function EmailDialog({ lead, open, onOpenChange }: { lead: LeadDetail; op
   const [body, setBody] = useState(draft?.email_body ?? "");
   const send = useMutation({
     mutationFn: () =>
-      api(`/leads/${lead.business.id}/outreach/email`, {
+      api<QueuedEmail>(`/leads/${lead.business.id}/outreach/email`, {
         method: "POST",
         body: { contact_id: contactId, subject, body, draft_id: draft?.id ?? null },
       }),
-    onSuccess: () => {
-      toast.success(t.outreach.sent);
+    onSuccess: (r) => {
+      toast.success(r.status === "sent" ? t.outreach.sent : t.outreach.queued);
       onOpenChange(false);
       void qc.invalidateQueries({ queryKey: ["lead", lead.business.id] });
       void qc.invalidateQueries({ queryKey: ["leads"] });
       void qc.invalidateQueries({ queryKey: ["dashboard"] });
+      void qc.invalidateQueries({ queryKey: ["drafts"] });
+      void qc.invalidateQueries({ queryKey: ["draft-counts"] });
     },
     onError: (e) => {
       toast.error(outreachError(t, e));

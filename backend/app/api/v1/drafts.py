@@ -1,7 +1,8 @@
-"""The outreach review queue: drafts written for campaign leads, to edit, approve (send), skip or cancel."""
+"""The outreach review queue: drafts written for campaign leads, to edit, approve (into the sending queue), skip or
+cancel."""
 
 import uuid
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Query
@@ -12,14 +13,13 @@ from app.api.deps import DB, CurrentPrincipal, audit, require_role
 from app.core.errors import Conflict, NotFound
 from app.models import Business, BusinessContact, Campaign, OutreachDraft
 from app.models.enums import Role
+from app.research.enrichment.email_check import check_domains
 from app.schemas.common import Message, Page
 from app.services import drafts as svc
-from app.services import outreach_mail as mail
 from app.services import pitch as pitch_svc
+from app.services.outreach import OutreachRefused
 
 router = APIRouter(prefix="/outreach", tags=["outreach"])
-
-EDITABLE = (svc.DRAFT, svc.PENDING, svc.APPROVED, svc.FAILED)
 
 
 class Recipient(BaseModel):
@@ -43,7 +43,7 @@ class QueueItem(BaseModel):
     email_body: str
     language: str
     edited: bool
-    send_after: datetime | None = None
+    expected_at: datetime | None = None  # an approved email: about when the queue will send it
     sent_at: datetime | None = None
     error: str | None = None
     created_at: datetime
@@ -76,6 +76,8 @@ def _recipients(contacts: list[BusinessContact]) -> list[Recipient]:
 
 async def _items(db, rows: list[tuple[OutreachDraft, Business, str | None]]) -> list[QueueItem]:  # noqa: ANN001
     ids = [b.id for _, b, _ in rows]
+    queued = next((b.workspace_id for d, b, _ in rows if d.status == svc.APPROVED), None)
+    expected = await svc.forecast(db, queued) if queued else {}
     contacts: dict[uuid.UUID, list[BusinessContact]] = {i: [] for i in ids}
     if ids:
         for c in (await db.scalars(select(BusinessContact).where(BusinessContact.business_id.in_(ids)))).all():
@@ -87,7 +89,7 @@ async def _items(db, rows: list[tuple[OutreachDraft, Business, str | None]]) -> 
             recipients=_recipients(contacts[b.id]), email_subject=d.email_subject, email_body=d.email_body,
             language=d.language,
             edited=bool(d.original_body) and (d.email_body != d.original_body or d.email_subject != d.original_subject),
-            send_after=d.send_after, sent_at=d.sent_at, error=d.error, created_at=d.created_at,
+            expected_at=expected.get(d.id), sent_at=d.sent_at, error=d.error, created_at=d.created_at,
         )
         for d, b, name in rows
     ]
@@ -137,8 +139,8 @@ async def list_drafts(
     if campaign_id is not None:
         q = q.where(OutreachDraft.campaign_id == campaign_id)
     total = await db.scalar(select(func.count()).select_from(q.subquery())) or 0
-    order = OutreachDraft.send_after if status == svc.APPROVED else OutreachDraft.created_at.desc()
-    rows = (await db.execute(q.order_by(order).offset((page - 1) * page_size).limit(page_size))).all()
+    order = svc.QUEUE_ORDER if status == svc.APPROVED else (OutreachDraft.created_at.desc(),)
+    rows = (await db.execute(q.order_by(*order).offset((page - 1) * page_size).limit(page_size))).all()
     return Page(items=await _items(db, [tuple(r) for r in rows]), total=total, page=page, page_size=page_size)
 
 
@@ -151,7 +153,7 @@ async def draft_counts(p: CurrentPrincipal, db: DB, campaign_id: uuid.UUID | Non
 async def edit_draft(draft_id: uuid.UUID, body: DraftPatch, p: CurrentPrincipal, db: DB) -> QueueItem:
     """Save the customer's edits (they also teach the writing style once the email is sent)."""
     d, b = await _own(db, p.workspace_id, draft_id)
-    if d.status not in EDITABLE:
+    if d.status not in svc.EDITABLE:
         raise Conflict("This email was already sent or skipped", code="not_editable")
     if body.contact_id is not None:
         contact = await db.get(BusinessContact, body.contact_id)
@@ -170,16 +172,18 @@ async def edit_draft(draft_id: uuid.UUID, body: DraftPatch, p: CurrentPrincipal,
 
 @router.post("/drafts/{draft_id}/approve", response_model=QueueItem, dependencies=[require_role(Role.ANALYST)])
 async def approve_draft(draft_id: uuid.UUID, p: CurrentPrincipal, db: DB) -> QueueItem:
-    """Approve and send this email now, from the workspace's own mailbox."""
+    """Approve this email: it joins the sending queue, or goes out now when the lead has already replied."""
     d, b = await _own(db, p.workspace_id, draft_id)
-    if d.status not in EDITABLE:
+    if d.status not in svc.EDITABLE:
         raise Conflict("This email was already sent or skipped", code="not_editable")
     contact = await db.get(BusinessContact, d.contact_id) if d.contact_id else None
     if contact is None or contact.business_id != b.id:
         raise Conflict("Choose who this email goes to", code="no_recipient")
-    d.approved_by = p.user.id
-    await svc.send_email(db, b, contact, d.email_subject, d.email_body, user_id=p.user.id, draft=d)
-    await audit(db, p, "outreach.email_sent", "business", b.id, {"contact_id": str(contact.id), "draft": True})
+    sent = await svc.submit(db, b, contact, d, user_id=p.user.id)
+    await audit(
+        db, p, "outreach.email_sent" if sent else "outreach.email_queued", "business", b.id,
+        {"contact_id": str(contact.id), "draft": True},
+    )
     await db.commit()
     return await _item(db, d, b)
 
@@ -187,9 +191,9 @@ async def approve_draft(draft_id: uuid.UUID, p: CurrentPrincipal, db: DB) -> Que
 @router.post("/drafts/{draft_id}/skip", response_model=QueueItem, dependencies=[require_role(Role.ANALYST)])
 async def skip_draft(draft_id: uuid.UUID, p: CurrentPrincipal, db: DB) -> QueueItem:
     d, b = await _own(db, p.workspace_id, draft_id)
-    if d.status not in EDITABLE:
+    if d.status not in svc.EDITABLE:
         raise Conflict("This email was already sent or skipped", code="not_editable")
-    d.status, d.send_after = svc.SKIPPED, None
+    svc.take_out(d, svc.SKIPPED)
     await db.commit()
     return await _item(db, d, b)
 
@@ -199,8 +203,8 @@ async def cancel_draft(draft_id: uuid.UUID, p: CurrentPrincipal, db: DB) -> Queu
     """Stop an approved email before it goes out: it goes back to review."""
     d, b = await _own(db, p.workspace_id, draft_id)
     if d.status != svc.APPROVED:
-        raise Conflict("Only a scheduled email can be cancelled", code="not_scheduled")
-    d.status, d.send_after = svc.PENDING, None
+        raise Conflict("Only a queued email can be cancelled", code="not_scheduled")
+    svc.take_out(d, svc.PENDING)
     await db.commit()
     return await _item(db, d, b)
 
@@ -219,7 +223,7 @@ async def restore_draft(draft_id: uuid.UUID, p: CurrentPrincipal, db: DB) -> Que
 async def regenerate_draft(draft_id: uuid.UUID, p: CurrentPrincipal, db: DB) -> QueueItem:
     """Write this email again (the workspace's style may have changed since)."""
     d, b = await _own(db, p.workspace_id, draft_id)
-    if d.status not in EDITABLE:
+    if d.status not in svc.EDITABLE:
         raise Conflict("This email was already sent or skipped", code="not_editable")
     template_id = None
     if d.campaign_id:
@@ -241,33 +245,40 @@ async def regenerate_draft(draft_id: uuid.UUID, p: CurrentPrincipal, db: DB) -> 
 
 @router.post("/drafts/bulk", response_model=BulkOut, dependencies=[require_role(Role.ANALYST)])
 async def bulk_drafts(body: BulkIn, p: CurrentPrincipal, db: DB) -> BulkOut:
-    """Approve (queue for sending, a few a minute) or skip several emails at once."""
-    if body.action == "approve" and not mail.can_auto_send(await mail.stored(db, p.workspace_id)):
-        raise Conflict(
-            "Connect your mailbox and send a test message before approving several emails",
-            code="mailbox_not_verified",
-        )
+    """Approve (into the sending queue) or skip several emails at once. An approval that is refused leaves the email
+    out of the queue with its reason; the others go on."""
     rows = (
-        await db.scalars(
-            select(OutreachDraft)
+        await db.execute(
+            select(OutreachDraft, Business, BusinessContact)
             .join(Business, Business.id == OutreachDraft.business_id)
+            .outerjoin(BusinessContact, BusinessContact.id == OutreachDraft.contact_id)
             .where(
                 OutreachDraft.id.in_(body.ids),
                 Business.workspace_id == p.workspace_id,
                 OutreachDraft.status.in_((svc.PENDING, svc.FAILED)),
             )
+            .order_by(OutreachDraft.created_at, OutreachDraft.id)
             .with_for_update(of=OutreachDraft)
         )
     ).all()
-    now = datetime.now(UTC)
+    approving = body.action == "approve"
+    mx = await check_domains({c.value.rpartition("@")[2].strip().lower() for _, _, c in rows if c and "@" in c.value}
+                             if approving else set())
     changed = 0
-    for d in rows:
-        if body.action == "approve":
-            if d.contact_id is None:
-                continue
-            d.status, d.send_after, d.approved_by, d.error = svc.APPROVED, now, p.user.id, None
+    for d, b, contact in rows:
+        if not approving:
+            svc.take_out(d, svc.SKIPPED)
+        elif contact is None:
+            continue
         else:
-            d.status, d.send_after = svc.SKIPPED, None
+            try:
+                await svc.submit(db, b, contact, d, user_id=p.user.id, may_send_now=False, mx=mx)
+            except OutreachRefused as exc:
+                if exc.code == "mailbox_not_verified":
+                    raise
+                if exc.code != "already_queued":
+                    svc.take_out(d, svc.refused_status(exc.code), exc.code)
+                continue
         changed += 1
     await audit(db, p, f"outreach.bulk_{body.action}", "workspace", p.workspace_id, {"count": changed})
     await db.commit()

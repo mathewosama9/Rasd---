@@ -70,6 +70,19 @@ async def _connect(client):
     return r
 
 
+async def _verified(client, sent):
+    """The mailbox passed its test message: emails may be approved."""
+    await _connect(client)
+    r = await client.post("/api/v1/outreach/mailbox/test")
+    assert r.status_code == 200, r.text
+    sent.clear()
+
+
+# An email to a lead who already replied skips the queue: it leaves during the request (test_outreach_queue.py has
+# the queue itself).
+REPLIED = {"status": "replied"}
+
+
 # ---------------------------------------------------------------- logging (WhatsApp, reply, call)
 
 
@@ -233,8 +246,8 @@ async def test_never_falls_back_to_the_platform_mailbox(client, db, owner, sent)
 
 
 async def test_email_is_sent_from_the_customers_mailbox_and_recorded(client, db, owner, sent):
-    b, c = await _lead(db, owner[1].id)
-    await _connect(client)
+    b, c = await _lead(db, owner[1].id, **REPLIED)
+    await _verified(client, sent)
     r = await client.post(f"/api/v1/leads/{b.id}/outreach/email", json={
         "contact_id": str(c["email"].id), "subject": "Quick idea\nBcc: x@evil.example", "body": "مرحباً، لدينا فكرة."})
     assert r.status_code == 201, r.text
@@ -246,7 +259,7 @@ async def test_email_is_sent_from_the_customers_mailbox_and_recorded(client, db,
     assert body.startswith("مرحباً، لدينا فكرة.") and mail.OPT_OUT["ar"] in body
     assert msg["List-Unsubscribe"] == "<mailto:me@shop.example?subject=unsubscribe>"
     b = await _fresh(db, b)
-    assert b.crm_status == "contacted" and b.follow_up_at is not None
+    assert b.crm_status == "replied" and b.follow_up_at is not None
     [a] = await _activities(db, b, "sent_email")
     assert a.payload["to"] == "owner@lead.example" and a.payload["message_id"] == msg["Message-ID"]
     assert a.payload["channel"] == "email" and a.payload["contact_id"] == str(c["email"].id)
@@ -276,7 +289,7 @@ def test_only_one_bare_address_reaches_the_to_header():
 
 async def test_contact_value_with_a_line_break_is_never_sent(client, db, owner, sent):
     b, c = await _lead(db, owner[1].id, email="x@lead.example\nBcc: spy@evil.example")
-    await _connect(client)
+    await _verified(client, sent)
     r = await client.post(f"/api/v1/leads/{b.id}/outreach/email",
                           json={"contact_id": str(c["email"].id), "subject": "Hi\r\nBcc: spy@evil.example",
                                 "body": "Hello"})
@@ -285,8 +298,8 @@ async def test_contact_value_with_a_line_break_is_never_sent(client, db, owner, 
 
 
 async def test_subject_line_breaks_cannot_add_headers(client, db, owner, sent):
-    b, c = await _lead(db, owner[1].id)
-    await _connect(client)
+    b, c = await _lead(db, owner[1].id, **REPLIED)
+    await _verified(client, sent)
     r = await client.post(f"/api/v1/leads/{b.id}/outreach/email",
                           json={"contact_id": str(c["email"].id), "subject": "Hi\r\nBcc: spy@evil.example",
                                 "body": "Hello"})
@@ -301,7 +314,7 @@ async def test_mailbox_name_with_a_line_break_is_refused(client):
 
 
 async def test_email_refused_for_suppressed_invalid_or_do_not_contact(client, db, owner, sent):
-    await _connect(client)
+    await _verified(client, sent)
     body = {"subject": "Hi", "body": "Hello"}
     dnc, c1 = await _lead(db, owner[1].id, status="do_not_contact", email="a@one.example")
     r = await client.post(f"/api/v1/leads/{dnc.id}/outreach/email", json={**body, "contact_id": str(c1["email"].id)})
@@ -330,15 +343,15 @@ async def test_failed_send_is_recorded_and_changes_nothing_else(client, db, owne
     def refuse(msg, cfg=None):
         raise smtplib.SMTPAuthenticationError(535, b"5.7.8 bad credentials for me@shop.example pass=xyz")
 
+    await _verified(client, sent)
     monkeypatch.setattr(mailer, "_send_sync", refuse)
-    b, c = await _lead(db, owner[1].id)
-    await _connect(client)
+    b, c = await _lead(db, owner[1].id, **REPLIED)
     r = await client.post(f"/api/v1/leads/{b.id}/outreach/email",
                           json={"contact_id": str(c["email"].id), "subject": "Hi", "body": "Hello"})
     assert r.status_code == 502 and r.json()["error"]["code"] == "send_failed"
     assert r.json()["error"]["details"] == {"reason": "auth"} and "pass=xyz" not in r.text
     b = await _fresh(db, b)
-    assert b.crm_status == "new" and b.last_contacted_at is None and b.follow_up_at is None
+    assert b.crm_status == "replied" and b.last_contacted_at is None and b.follow_up_at is None
     [a] = await _activities(db, b, "email_failed")
     assert a.payload["reason"] == "auth" and a.payload["to"] == "owner@lead.example"
 
@@ -347,10 +360,8 @@ async def test_internal_smtp_hosts_are_refused(client, db, owner, monkeypatch):
     """The real public-address check (no mock): a mailbox pointing at the server's own network is never dialled."""
     calls = []
     monkeypatch.setattr(mailer, "_send_sync", lambda msg, cfg=None: calls.append(cfg))
-    b, c = await _lead(db, owner[1].id)
     await client.put("/api/v1/outreach/mailbox", json={**MAILBOX, "host": "127.0.0.1"})
-    r = await client.post(f"/api/v1/leads/{b.id}/outreach/email",
-                          json={"contact_id": str(c["email"].id), "subject": "Hi", "body": "Hello"})
+    r = await client.post("/api/v1/outreach/mailbox/test")
     assert r.status_code == 502 and r.json()["error"]["details"] == {"reason": "host"}
     assert calls == []
 
@@ -371,10 +382,10 @@ async def daily_limit(db):
 
 async def test_daily_limit_per_workspace(client, db, owner, sent, daily_limit):
     await daily_limit(2)
-    await _connect(client)
+    await _verified(client, sent)
     codes = []
     for i in range(3):
-        b, c = await _lead(db, owner[1].id, email=f"x{i}@lead.example")
+        b, c = await _lead(db, owner[1].id, email=f"x{i}@lead.example", **REPLIED)
         r = await client.post(f"/api/v1/leads/{b.id}/outreach/email",
                               json={"contact_id": str(c["email"].id), "subject": "Hi", "body": "Hello"})
         codes.append((r.status_code, r.json().get("error", {}).get("code")))
@@ -396,10 +407,10 @@ async def test_concurrent_sends_cannot_pass_the_daily_limit_together(client, db,
         time.sleep(0.3)  # the SMTP conversation: long enough for the others to reach the count
         sent.append((msg, cfg))
 
+    await _verified(client, sent)
     monkeypatch.setattr(mailer, "_send_sync", slow_send)
     await daily_limit(1)
-    await _connect(client)
-    leads = [await _lead(db, owner[1].id, email=f"c{i}@lead.example") for i in range(4)]
+    leads = [await _lead(db, owner[1].id, email=f"c{i}@lead.example", **REPLIED) for i in range(4)]
     results = await asyncio.gather(*(
         client.post(f"/api/v1/leads/{b.id}/outreach/email",
                     json={"contact_id": str(c["email"].id), "subject": "Hi", "body": "Hello"})
@@ -411,10 +422,10 @@ async def test_concurrent_sends_cannot_pass_the_daily_limit_together(client, db,
 
 async def test_per_minute_limit(client, db, owner, sent, daily_limit):
     await daily_limit(1000)
-    await _connect(client)
+    await _verified(client, sent)
     statuses = []
     for i in range(mail.PER_MINUTE + 1):
-        b, c = await _lead(db, owner[1].id, email=f"m{i}@lead.example")
+        b, c = await _lead(db, owner[1].id, email=f"m{i}@lead.example", **REPLIED)
         r = await client.post(f"/api/v1/leads/{b.id}/outreach/email",
                               json={"contact_id": str(c["email"].id), "subject": "Hi", "body": "Hello"})
         statuses.append(r.status_code)
