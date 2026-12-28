@@ -1,4 +1,4 @@
-"""The outreach queue's clock: office hours per country, weekends, pauses and the gradual daily number."""
+"""The outreach queue's clock: office hours per country, weekends and pauses."""
 
 from datetime import UTC, datetime, timedelta
 
@@ -56,12 +56,3 @@ def test_pauses_are_random_within_their_range():
     for hours, (low, high) in {w.BUSINESS: (6, 12), w.ANY: (8, 20)}.items():
         gaps = {w.random_gap(hours) for _ in range(200)}
         assert len(gaps) > 100 and timedelta(minutes=low) <= min(gaps) and max(gaps) <= timedelta(minutes=high)
-
-
-def test_the_daily_number_grows_week_by_week_up_to_the_platform_limit():
-    def quota(days, limit=50):
-        return w.daily_quota(MONDAY, limit, MONDAY + timedelta(days=days))
-
-    assert w.daily_quota(None, 50, MONDAY) == 10
-    assert [quota(d) for d in (0, 6, 7, 13, 14, 20, 21, 400)] == [10, 10, 20, 20, 30, 30, 50, 50]
-    assert [quota(d, limit=15) for d in (0, 7, 21)] == [10, 15, 15]

@@ -83,8 +83,7 @@ class MailboxOut(BaseModel):
     verified: bool = False  # a test message went through since the settings last changed
     paused: str | None = None  # automatic sending stopped ("auth": the mailbox refused our login)
     sent_today: int = 0
-    daily_limit: int = 0  # the platform's limit
-    queue_limit: int = 0  # today's number for the queue: grows week by week up to daily_limit
+    daily_limit: int = 0
     hours: str = send_window.BUSINESS  # when queued emails may leave: the client's office hours, or any time
 
 
@@ -93,7 +92,6 @@ async def _mailbox_out(db, workspace_id: uuid.UUID, creds: dict[str, str]) -> Ma
         **mail.public_view(creds),
         sent_today=await mail.sent_today(db, workspace_id),
         daily_limit=await mail.daily_limit(db),
-        queue_limit=await drafts_svc.queue_limit(db, workspace_id),
         hours=(await db.get(Workspace, workspace_id)).outreach_hours,
     )
 

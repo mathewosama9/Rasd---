@@ -1,5 +1,5 @@
-"""When a queued outreach email may leave: the client's office hours, the pause between two emails, and the daily
-number a new sender starts with. Pure functions of the time they are given; the queue itself is services/drafts.py.
+"""When a queued outreach email may leave: the client's office hours and the pause between two emails. Pure functions
+of the time they are given; the queue itself is services/drafts.py.
 
 Public holidays and Ramadan are ignored on purpose (the customer's choice): only the weekly weekend is skipped.
 """
@@ -18,9 +18,6 @@ _SAT_SUN_COUNTRIES = ("AE", "LB", "MA", "TN", "TR")
 
 # Minutes between two emails of one workspace. Eight open hours at about 9 minutes each reach the default limit of 50.
 GAP_MINUTES = {BUSINESS: (6, 12), ANY: (8, 20)}
-
-# Emails a day in the first, second and third week after a workspace's first email; then the platform's limit.
-RAMP = (10, 20, 30)
 
 
 def known_country(*candidates: str | None) -> str | None:
@@ -63,9 +60,3 @@ def random_gap(hours: str) -> timedelta:
 
 def average_gap(hours: str) -> timedelta:
     return timedelta(minutes=sum(GAP_MINUTES[hours]) / 2)
-
-
-def daily_quota(first_sent: datetime | None, platform_limit: int, at: datetime) -> int:
-    """How many queued emails may leave on the day of `at`."""
-    week = max((at - first_sent).days, 0) // 7 if first_sent else 0
-    return min(RAMP[week], platform_limit) if week < len(RAMP) else platform_limit

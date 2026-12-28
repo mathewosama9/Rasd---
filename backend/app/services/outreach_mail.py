@@ -237,15 +237,6 @@ async def daily_limit(db: AsyncSession) -> int:
     return (await credit_svc.platform_settings(db)).outreach_daily_limit
 
 
-async def first_sent(db: AsyncSession, workspace_id: uuid.UUID) -> datetime | None:
-    """When this workspace sent its first outreach email: the start of its gradual daily limit."""
-    return await db.scalar(
-        select(func.min(OutreachActivity.created_at))
-        .join(Business, Business.id == OutreachActivity.business_id)
-        .where(Business.workspace_id == workspace_id, OutreachActivity.type == SENT_EMAIL)
-    )
-
-
 async def check_limits(db: AsyncSession, workspace_id: uuid.UUID) -> None:
     """Per-minute (Redis) and per-day (the activity log) caps on one workspace's outreach emails. The caller must
     record the send (or failure) and commit in the same transaction: the lock taken here lasts until then."""

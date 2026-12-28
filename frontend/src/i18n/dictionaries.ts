@@ -1758,7 +1758,7 @@ const en = {
       business: "9:00 to 17:00 in the client's country, except its weekend. One email every 6 to 12 minutes.",
       any: "Day and night, every day. One email every 8 to 20 minutes.",
     },
-    ramp: "Today: {n} of {max} emails. The daily number starts at 10 with your first email and grows every week: 20, then 30, then the full limit. A lead who already replied gets your email at once.",
+    today: "Today: {n} of {max} emails. A lead who already replied gets your email at once.",
   },
   schedules: {
     toggle: "Re-run this search automatically",
@@ -3594,7 +3594,7 @@ const ar: Dictionary = {
       business: "من 9 صباحًا إلى 5 مساءً بتوقيت بلد العميل، باستثناء العطلة الأسبوعية. رسالة كل 6 إلى 12 دقيقة.",
       any: "ليلًا ونهارًا، طوال أيام الأسبوع. رسالة كل 8 إلى 20 دقيقة.",
     },
-    ramp: "اليوم: {n} من {max} رسالة. يبدأ العدد اليومي بـ 10 رسائل مع أول رسالة ترسلها، ثم يزداد كل أسبوع: 20، ثم 30، ثم الحد الكامل. أما العميل الذي سبق أن ردّ، فتصله رسالتك فورًا.",
+    today: "اليوم: {n} من {max} رسالة. أما العميل الذي سبق أن ردّ، فتصله رسالتك فورًا.",
   },
   schedules: {
     toggle: "إعادة البحث تلقائيًا",

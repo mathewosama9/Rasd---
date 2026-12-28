@@ -310,7 +310,6 @@ export interface Mailbox {
   paused: string | null;
   sent_today: number;
   daily_limit: number;
-  queue_limit: number; // today's number for the queue: grows week by week up to daily_limit
   hours: "business" | "any";
 }
 

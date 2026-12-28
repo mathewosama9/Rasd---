@@ -39,12 +39,12 @@ export function MailboxTab({ canEdit }: { canEdit: boolean }) {
   const q = useMailbox();
   if (q.isLoading) return <LoadingState rows={3} />;
   if (q.error || !q.data) return <ErrorState error={q.error} onRetry={() => q.refetch()} />;
-  const { sent_today, queue_limit, hours, ...settings } = q.data;
+  const { sent_today, daily_limit, hours, ...settings } = q.data;
   return (
     <div className="space-y-4">
       {/* Keyed by the settings alone: an email sent meanwhile or a change of hours must not clear what is being typed. */}
       <MailboxForm key={JSON.stringify(settings)} data={q.data} canEdit={canEdit} />
-      <SendingHours hours={hours} sentToday={sent_today} limit={queue_limit} canEdit={canEdit} />
+      <SendingHours hours={hours} sentToday={sent_today} limit={daily_limit} canEdit={canEdit} />
     </div>
   );
 }
@@ -81,7 +81,7 @@ function SendingHours({ hours, sentToday, limit, canEdit }: { hours: Mailbox["ho
             </button>
           ))}
         </div>
-        <p className="text-xs text-muted-foreground">{s.ramp.replace("{n}", String(sentToday)).replace("{max}", String(limit))}</p>
+        <p className="text-xs text-muted-foreground">{s.today.replace("{n}", String(sentToday)).replace("{max}", String(limit))}</p>
       </CardContent>
     </Card>
   );
@@ -166,7 +166,7 @@ function MailboxForm({ data, canEdit }: { data: Mailbox; canEdit: boolean }) {
             {status}
             {data.connected ? (
               <span className="text-[11px] text-muted-foreground">
-                {s.usage.replace("{n}", String(data.sent_today)).replace("{max}", String(data.queue_limit))}
+                {s.usage.replace("{n}", String(data.sent_today)).replace("{max}", String(data.daily_limit))}
               </span>
             ) : null}
           </div>

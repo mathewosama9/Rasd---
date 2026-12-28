@@ -1,4 +1,4 @@
-"""The outreach sending queue: one email at a time, in order, in the client's hours, within a gradual daily number."""
+"""The outreach sending queue: one email at a time, in order, in the client's hours, within the daily limit."""
 
 import asyncio
 from datetime import UTC, datetime, timedelta
@@ -10,6 +10,7 @@ from app.models import Campaign, OutreachActivity, OutreachDraft, Workspace
 from app.models.enums import Role
 from app.services import drafts as svc
 from app.services import mailer, send_window
+from app.services import outreach_mail as mail
 from tests.conftest import login, make_user
 from tests.test_outreach import MAILBOX, _activities, _connect, _lead, _verified, sent  # noqa: F401 - fixture
 
@@ -165,23 +166,27 @@ async def test_only_an_admin_chooses_the_hours_and_they_apply_to_waiting_emails(
     assert (await svc.send_due(db, now=night))["sent"] == 1
 
 
-# ---------------------------------------------------------------- the daily number
+# ---------------------------------------------------------------- the daily limit
 
 
-async def test_a_new_sender_starts_with_ten_a_day_and_continues_tomorrow(client, db, owner, mailbox):
+async def test_a_new_sender_has_the_full_daily_limit_and_continues_tomorrow(
+    client, db, owner, mailbox, monkeypatch
+):
     [lead] = await _queue(client, db, owner[1].id, 1)
-    assert (await client.get("/api/v1/outreach/mailbox")).json()["queue_limit"] == 10
-    await _sent_earlier(db, lead, TUESDAY.replace(hour=5), n=10)
-    assert (await svc.send_due(db, now=TUESDAY))["daily_limit"] == 1
-    assert (await svc.send_due(db, now=TUESDAY + timedelta(days=1)))["sent"] == 1
-
-
-async def test_the_second_week_allows_twenty(client, db, owner, mailbox):
-    [lead] = await _queue(client, db, owner[1].id, 1)
-    await _sent_earlier(db, lead, TUESDAY - timedelta(days=8))
-    await _sent_earlier(db, lead, TUESDAY.replace(hour=5), n=19)
-    assert await svc.queue_limit(db, owner[1].id, TUESDAY) == 20
+    limit = (await client.get("/api/v1/outreach/mailbox")).json()["daily_limit"]
+    assert limit == 50
+    await _sent_earlier(db, lead, TUESDAY.replace(hour=5), n=limit - 1)
     assert (await svc.send_due(db, now=TUESDAY))["sent"] == 1
+    await _queue(client, db, owner[1].id, 1, country="AE")
+    # The email just sent is recorded at the real time, not at TUESDAY: this one stands in for it.
+    await _sent_earlier(db, lead, TUESDAY)
+    assert (await svc.send_due(db, now=TUESDAY + timedelta(hours=1)))["daily_limit"] == 1
+
+    async def by_the_real_clock(db, workspace_id):
+        """`send_email` counts from the real today, where these records of a future day would all be today's."""
+
+    monkeypatch.setattr(mail, "check_limits", by_the_real_clock)
+    assert (await svc.send_due(db, now=TUESDAY + timedelta(days=1)))["sent"] == 1
 
 
 # ---------------------------------------------------------------- what enters the queue
@@ -263,9 +268,14 @@ async def test_writing_again_to_a_lead_keeps_the_first_email_in_the_record(clien
 # ---------------------------------------------------------------- the times shown
 
 
-async def test_forecast_follows_order_pause_hours_and_daily_number(client, db, owner, mailbox):
+async def test_forecast_follows_order_pause_hours_and_daily_limit(client, db, owner, mailbox, monkeypatch):
     ws = owner[1].id
     leads = await _queue(client, db, ws, 12)
+
+    async def ten(db):
+        return 10
+
+    monkeypatch.setattr(mail, "daily_limit", ten)
     await _set_ws(db, ws, outreach_next_at=TUESDAY + timedelta(minutes=4))
     by_lead = {d.business_id: d.id for d in await db.scalars(
         select(OutreachDraft).where(OutreachDraft.business_id.in_([b.id for b in leads])))}
@@ -273,7 +283,7 @@ async def test_forecast_follows_order_pause_hours_and_daily_number(client, db, o
     got = [times[by_lead[b.id]] for b in leads]
     assert got[:2] == [TUESDAY + timedelta(minutes=4), TUESDAY + timedelta(minutes=13)]
     assert got[9].date() == TUESDAY.date()
-    tomorrow = (TUESDAY + timedelta(days=1)).replace(hour=6)  # the first week's ten are used up: 09:00 in Riyadh
+    tomorrow = (TUESDAY + timedelta(days=1)).replace(hour=6)  # the day's ten are used up: 09:00 in Riyadh
     assert got[10:] == [tomorrow, tomorrow + send_window.average_gap("business")]
 
 

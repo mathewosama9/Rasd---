@@ -7,8 +7,8 @@ A campaign's outreach mode (Campaign.outreach["mode"]) decides what happens when
 
 Every approval goes through `submit`, which puts the email in the workspace's queue; only a lead who already replied
 gets it at once. The queue (`send_due`, once a minute) lets one email out at a time, oldest approval first, with a
-random pause between two, in the client's office hours unless the workspace chose any time, and within a daily number
-that grows week by week (services/send_window.py). Nothing has a fixed time: the next email is chosen when the pause
+random pause between two, in the client's office hours unless the workspace chose any time (services/send_window.py),
+and within the platform's daily limit. Nothing has a fixed time: the next email is chosen when the pause
 ends, so a cancelled email or a country that is closed never holds the others up; `forecast` estimates the times shown.
 
 Sending always goes through `send_email`: the suppression list, the daily and per-minute limits, the opt-out line and
@@ -421,13 +421,6 @@ async def _next_due(
     )
 
 
-async def queue_limit(db: AsyncSession, workspace_id: uuid.UUID, now: datetime | None = None) -> int:
-    """How many emails the queue may bring today's total to."""
-    return send_window.daily_quota(
-        await mail.first_sent(db, workspace_id), await mail.daily_limit(db), now or datetime.now(UTC)
-    )
-
-
 async def forecast(db: AsyncSession, workspace_id: uuid.UUID, now: datetime | None = None) -> dict[uuid.UUID, datetime]:
     """About when each queued email will leave, by playing the queue forward with the average pause. Empty while the
     mailbox cannot send."""
@@ -437,14 +430,13 @@ async def forecast(db: AsyncSession, workspace_id: uuid.UUID, now: datetime | No
         return {}
     ws = await db.get(Workspace, workspace_id, populate_existing=True)
     queue = await _waiting(db, workspace_id)
-    first = await mail.first_sent(db, workspace_id) or now
     sent, at = await mail.sent_today(db, workspace_id, now), max(now, ws.outreach_next_at or now)
     if at.date() != now.date():
         sent = 0
     gap = send_window.average_gap(ws.outreach_hours)
     times: dict[uuid.UUID, datetime] = {}
     while queue:
-        if sent >= send_window.daily_quota(first, limit, at):
+        if sent >= limit:
             later = _next_day(at)
         elif ready := _first_ready(queue, ws.outreach_hours, at):
             times[ready.id] = at
@@ -592,7 +584,7 @@ async def _tick(db: AsyncSession, workspace_id: uuid.UUID, now: datetime) -> str
     hours = ws.outreach_hours
     if ws.outreach_next_at and ws.outreach_next_at > now:
         return "resting"
-    if await mail.sent_today(db, workspace_id, now) >= await queue_limit(db, workspace_id, now):
+    if await mail.sent_today(db, workspace_id, now) >= await mail.daily_limit(db):
         return "daily_limit"
     draft = await _next_due(db, workspace_id, hours, now)
     if draft is None:

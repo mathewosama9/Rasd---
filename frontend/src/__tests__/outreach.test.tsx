@@ -28,7 +28,7 @@ const json = (body: unknown, status = 200) =>
 const MAILBOX: Mailbox = {
   connected: true, host: "smtp.example.com", port: 587, security: "starttls", username: "me@shop.example",
   from_name: "My Shop", from_email: "me@shop.example", password_set: true, verified: true, paused: null,
-  sent_today: 0, daily_limit: 50, queue_limit: 10, hours: "business",
+  sent_today: 0, daily_limit: 50, hours: "business",
 };
 
 const contact = (id: string, type: string, value: string, extra: Partial<LeadDetail["contacts"][number]> = {}) => ({
@@ -139,7 +139,7 @@ describe("sending mailbox settings", () => {
     wrap(<MailboxTab canEdit />);
     await userEvent.type(await screen.findByLabelText("Password"), "typed");
     expect(screen.getByRole("radio", { name: /office hours/ })).toBeChecked();
-    expect(screen.getByText("0 of 10 emails today")).toBeInTheDocument(); // this week's number, not the platform's 50
+    expect(screen.getByText("0 of 50 emails today")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("radio", { name: /Any time/ }));
     await waitFor(() => expect(screen.getByRole("radio", { name: /Any time/ })).toBeChecked());
     const put = spy.mock.calls.find(([u]) => String(u).endsWith("/outreach/hours"))!;

@@ -63,7 +63,7 @@ function MailboxBar() {
         <CheckCircle2 className="size-4 text-success" />
         <span>{h.mailboxConnected.replace("{email}", "")}<span dir="ltr">{data.from_email}</span></span>
         <span className="text-xs text-muted-foreground">
-          · {t.mailboxSetup.usage.replace("{n}", String(data.sent_today)).replace("{max}", String(data.queue_limit))}
+          · {t.mailboxSetup.usage.replace("{n}", String(data.sent_today)).replace("{max}", String(data.daily_limit))}
         </span>
       </span>
       {!data.verified ? <span className="text-xs text-muted-foreground">{h.mailboxUntested}</span> : null}
