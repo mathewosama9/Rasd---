@@ -300,7 +300,7 @@ async def test_unlinked_user_gets_onboarding(env):
 async def test_pending_user_sees_pending(env):
     dp, bot, session, _ = env
     await feed(dp, bot, msg(PENDING, "/start"))
-    assert "مستني موافقة" in session.texts()[-1]
+    assert "بانتظار موافقة" in session.texts()[-1]
 
 
 async def test_link_command_links_and_opens_menu(env):
@@ -322,7 +322,7 @@ async def test_deep_link_start_links_account(env):
 async def test_deep_link_with_bad_code_explains(env):
     dp, bot, session, _ = env
     await feed(dp, bot, msg(NEWBIE, "/start BADCODE1"))
-    assert "الكود ده مانفعش" in session.texts()[-1]
+    assert "لم يُقبل هذا الرمز" in session.texts()[-1]
 
 
 async def test_start_shows_main_menu(env):

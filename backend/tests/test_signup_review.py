@@ -132,7 +132,7 @@ async def test_second_account_from_same_device_is_flagged_with_reasons(app, db, 
     sid = second["user"]["id"]
     [note] = [n for n in await admin_notes(db, admin, "admin_signup_suspicious") if n.params["user_id"] == sid]
     assert note.params["matches"] == 1 and first["user"]["email"] in note.params["reasons_ar"]
-    assert "نفس رقم الموبايل" in note.body or "same phone" in note.body
+    assert "نفس رقم الهاتف" in note.body or "same phone" in note.body
 
     a = await login(app, admin.email)
     try:

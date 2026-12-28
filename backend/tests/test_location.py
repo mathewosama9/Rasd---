@@ -149,6 +149,7 @@ OVERPASS = {
             "tags": {"name": "Nowhere Dental", "amenity": "dentist", "website": "nowhere-dental.sa"},
         },
         {"type": "way", "id": 15, "tags": {"name": "Map On Site", "amenity": "dentist", "website": "map-dental.sa"}},
+        {"type": "way", "id": 16, "tags": {"name": "Broken Site", "amenity": "dentist", "website": "broken-dental.sa"}},
     ]
 }
 SITES = {
@@ -164,7 +165,7 @@ async def test_only_businesses_proven_in_the_place_are_delivered(client, dispatc
     from app.core import safe_http
     from app.core.db import get_sessionmaker
     from app.models import Business, CampaignLead, CampaignRun, CreditTransaction
-    from app.research.pipeline import execute_campaign
+    from app.research.pipeline import CampaignPipeline, execute_campaign
 
     async def no_dns(self, url):
         return url
@@ -200,6 +201,14 @@ async def test_only_businesses_proven_in_the_place_are_delivered(client, dispatc
     provider = get_discovery_provider("osm")
     monkeypatch.setattr(provider, "_transport", httpx.MockTransport(osm))
     monkeypatch.setattr(provider, "_pause", 0)
+    research = CampaignPipeline._research
+
+    async def crash_on_one(self, business, transport):
+        if business.name == "Broken Site":
+            raise RuntimeError("unreadable website")
+        return await research(self, business, transport)
+
+    monkeypatch.setattr(CampaignPipeline, "_research", crash_on_one)
     body = {
         "name": "Riyadh dentists",
         "country": "SA",
@@ -224,7 +233,8 @@ async def test_only_businesses_proven_in_the_place_are_delivered(client, dispatc
         )
     )
     # Jeddah's map point is dropped at discovery; the site naming Jeddah and the site with no place at all leave
-    # after their websites are read; the site whose embedded map is in Riyadh stays.
+    # after their websites are read; the site whose embedded map is in Riyadh stays. A website that could not be
+    # read proves no place either.
     assert names == {"Inside Dental", "Map On Site"}
     gone = await db.scalar(select(Business).where(Business.name == "Nowhere Dental"))
     assert gone.deleted_at is not None  # not left in the workspace's lead list either

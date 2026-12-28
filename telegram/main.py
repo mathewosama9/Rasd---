@@ -19,15 +19,15 @@ COMMANDS = {
     "en": [("start", "Main menu"), ("new", "New search"), ("campaigns", "My searches"), ("top", "Best leads"),
            ("balance", "My credits"), ("lang", "العربية / English"), ("help", "How it works")],
     "ar": [("start", "القائمة الرئيسية"), ("new", "بحث جديد"), ("campaigns", "عمليات البحث"),
-           ("top", "أفضل العملاء"), ("balance", "رصيدي"), ("lang", "English / العربية"), ("help", "إزاي بيشتغل")],
+           ("top", "أفضل العملاء"), ("balance", "رصيدي"), ("lang", "English / العربية"), ("help", "كيف يعمل")],
 }
 DESCRIPTION = {
     "en": "Rasd finds businesses that need what you sell — with their phone, WhatsApp and email — and tells you "
           "why each one fits. Link your account from the dashboard to start.",
-    "ar": "رصد بيلاقيلك الشركات اللي محتاجة خدمتك — بتليفوناتها وواتسابها وإيميلاتها — وبيقولك ليه كل واحدة "
-          "مناسبة. اربط حسابك من لوحة التحكم عشان تبدأ.",
+    "ar": "يجد لك رصد الشركات التي تحتاج إلى خدمتك — مع أرقام هواتفها وواتسابها وبريدها الإلكتروني — ويوضح "
+          "سبب ملاءمة كل منها. اربط حسابك من لوحة التحكم للبدء.",
 }
-SHORT_DESCRIPTION = {"en": "Ready clients for your business, on Telegram.", "ar": "عملاء جاهزين لشغلك، على تيليجرام."}
+SHORT_DESCRIPTION = {"en": "Ready clients for your business, on Telegram.", "ar": "عملاء جاهزون لنشاطك التجاري، على تيليجرام."}
 
 
 async def _setup_profile(bot) -> None:

@@ -1,10 +1,14 @@
 """Testimonials: the public list, users' own reviews (consent + approval) and admin management."""
 
+import importlib.util
+from datetime import UTC, datetime
+from pathlib import Path
+
 import httpx
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 
-from app.models import marketing
+from app.models import TopUpRequest, marketing
 from tests.conftest import login, make_user
 
 
@@ -114,3 +118,31 @@ async def test_admin_overview_and_usage(admin, member, db):
     assert set(o["funnel"]) == {"signed_up", "verified", "first_search", "paid"}
     r = await admin.get("/api/v1/admin/usage")
     assert r.status_code == 200 and isinstance(r.json(), list)
+
+
+async def test_usage_keeps_currencies_apart(admin, db):
+    _, ws = await make_user(db)
+    for amount, currency in ((100, "EGP"), (50, "EGP"), (20, "USD")):
+        db.add(
+            TopUpRequest(
+                workspace_id=ws.id, credits=10, amount=amount, currency=currency, method="paypal", status="approved",
+                reviewed_at=datetime.now(UTC),
+            )
+        )
+    await db.commit()
+    rows = (await admin.get("/api/v1/admin/usage")).json()
+    [mine] = [r for r in rows if r["workspace_id"] == str(ws.id)]
+    assert mine["revenue"] == [{"currency": "EGP", "amount": 150.0}, {"currency": "USD", "amount": 20.0}]
+
+
+async def test_the_migration_hides_only_published_sample_reviews(db):
+    path = Path(__file__).resolve().parents[1] / "migrations" / "versions" / "0024_hide_sample_reviews.py"
+    spec = importlib.util.spec_from_file_location("m0024", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    db.add_all([row(author_name="Sample", source="sample"), row(author_name="Real", source="in_app")])
+    await db.commit()
+    await db.execute(text(migration.HIDE_SAMPLES))
+    await db.commit()
+    rows = (await db.execute(select(marketing.Testimonial.author_name, marketing.Testimonial.status))).all()
+    assert dict(tuple(r) for r in rows) == {"Sample": "hidden", "Real": "approved"}

@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.models import Campaign, CampaignLead, CampaignRun, Notification, NotificationDelivery
 from app.models.enums import CampaignStatus
@@ -74,7 +74,7 @@ async def test_ready_sort_puts_usable_leads_first_and_flags_them(client, dispatc
     camp = await create(client)
     await run_latest(camp["id"])
     rows = (await db.scalars(select(CampaignLead).where(CampaignLead.campaign_id == camp["id"]))).all()
-    usable = rows[-1]
+    usable = next(r for r in rows if r.delivery == "delivered")  # screened-only rows are never listed
     for lead in rows:
         lead.enriched = lead.scored = lead is usable
     await db.commit()
@@ -124,6 +124,8 @@ async def test_typical_pace_needs_enough_real_runs(client, dispatched, db):
     await p._load_typical_pace()  # demo campaign: its speed says nothing about real searches
     assert p._typical_lead_seconds is None
 
+    # The database is shared: real campaigns left by other tests would count as "recent real runs".
+    await db.execute(update(Campaign).where(Campaign.id != real.id).values(is_demo=True))
     real.is_demo = False
     run = await db.scalar(select(CampaignRun).where(CampaignRun.campaign_id == real.id))
     now = datetime.now(UTC)

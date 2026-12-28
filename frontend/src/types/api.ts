@@ -219,13 +219,13 @@ export interface Draft {
   error?: string | null;
 }
 
-export type DraftStatus = "draft" | "pending_review" | "approved" | "sent" | "failed" | "skipped";
-export type QueueStatus = Exclude<DraftStatus, "draft">;
+export type DraftStatus = "draft" | "pending_review" | "approved" | "sending" | "sent" | "failed" | "skipped";
+export type QueueStatus = Exclude<DraftStatus, "draft" | "sending">; // the queue's tabs: "sending" is under "approved"
 export type OutreachMode = "off" | "review" | "auto";
 
 export interface QueueItem {
   id: string;
-  status: QueueStatus;
+  status: QueueStatus | "sending";
   business_id: string;
   business_name: string;
   city: string | null;

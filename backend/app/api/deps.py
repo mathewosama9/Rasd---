@@ -110,7 +110,7 @@ async def get_principal(request: Request, db: DB) -> Principal:
             raise Unauthorized("Session expired or invalid")
         if request.method not in SAFE_METHODS and request.url.path not in IMPERSONATION_WRITES:
             raise Forbidden(
-                "Viewing a customer's account is read-only · عرض حساب العميل للمشاهدة بس",
+                "Viewing a customer's account is read-only · عرض حساب العميل للمشاهدة فقط",
                 code="impersonation_read_only",
             )
         # No presence.touch: the customer's "last seen" must not move while an admin looks around.

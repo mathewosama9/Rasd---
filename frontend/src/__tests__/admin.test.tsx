@@ -116,7 +116,7 @@ describe("admin page", () => {
     );
     wrap(<AdminPage />);
     expect(await screen.findByText(/6 sample reviews are live on the website/)).toBeInTheDocument();
-    expect(screen.getByText("1,500 EGP")).toBeInTheDocument();
+    expect(screen.getByText("\u20661,500 EGP\u2069")).toBeInTheDocument(); // isolated, so Arabic does not reorder it
     // Fixed rows: a waiting top-up is counted, and rows with nothing waiting still show (as 0).
     expect(screen.getByRole("button", { name: /Top-ups waiting\s*1/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Sign-ups waiting\s*0/ })).toBeInTheDocument();

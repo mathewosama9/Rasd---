@@ -117,7 +117,7 @@ async def test_bot_language_is_saved_and_used_for_notifications(app, client, db)
     assert await chat_locale(db, camp) == "ar"
     camp.last_error = "Google Maps unavailable (rate_limited)"
     text = completion_text(camp, "ar", credits_used=7, top=[("Bright <Smile>", 82.0)])
-    assert "البحث خلص" in text and "مناسبين: 3" in text and "الكريدت المستخدم: 7" in text
+    assert "اكتمل البحث" in text and "المناسبون: 3" in text and "النقاط المستخدمة: 7" in text
     assert "Bright &lt;Smile&gt; — 82/100" in text  # HTML-escaped for parse_mode=HTML
     # Customers never see provider names or USD costs.
     assert "Google" not in text and "$" not in text

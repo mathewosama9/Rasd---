@@ -41,8 +41,7 @@ interface UsageRow {
   credits_used: number;
   discovery_cost_usd: number;
   ai_cost_usd: number;
-  revenue: number;
-  currency: string | null;
+  revenue: Money[];
 }
 
 export type AdminTab =
@@ -62,7 +61,8 @@ export type AdminTab =
   | "settings";
 
 function money(list: Money[], locale: string) {
-  return list.length ? list.map((m) => `${formatNumber(m.amount, locale)} ${m.currency}`).join(" + ") : "0";
+  // Each amount is isolated left-to-right: in Arabic, "750 EGP + 50 USD" would otherwise be shown scrambled.
+  return list.length ? list.map((m) => `\u2066${formatNumber(m.amount, locale)} ${m.currency}\u2069`).join(" + ") : "0";
 }
 
 function Tile({
@@ -310,7 +310,7 @@ export function UsageTab() {
                     {r.billing_exempt ? <span className="ms-2 text-xs text-muted-foreground">({t.admin.exempt})</span> : null}
                   </Td>
                   <Td className="text-end tabular-nums">{formatNumber(r.credits_used, locale)}</Td>
-                  <Td className="text-end tabular-nums">{r.revenue ? `${formatNumber(r.revenue, locale)} ${r.currency ?? ""}` : "—"}</Td>
+                  <Td className="text-end tabular-nums">{r.revenue.length ? money(r.revenue, locale) : "—"}</Td>
                   <Td className="text-end tabular-nums">{formatMoney(r.discovery_cost_usd)}</Td>
                   <Td className="text-end tabular-nums">{formatMoney(r.ai_cost_usd)}</Td>
                   <Td className="text-end font-medium tabular-nums">{formatMoney(r.discovery_cost_usd + r.ai_cost_usd)}</Td>

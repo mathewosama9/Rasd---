@@ -66,8 +66,8 @@ REASON_LABELS = {
     "ar": {
         SignalKind.DEVICE: "نفس المتصفح",
         SignalKind.FINGERPRINT: "نفس الجهاز",
-        SignalKind.PHONE: "نفس رقم الموبايل",
-        SignalKind.EMAIL: "نفس الإيميل (بصيغة تانية)",
+        SignalKind.PHONE: "نفس رقم الهاتف",
+        SignalKind.EMAIL: "نفس البريد (بصيغة أخرى)",
         SignalKind.IP: "نفس الـ IP",
     },
 }

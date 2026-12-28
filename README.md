@@ -43,7 +43,7 @@ kit's outlined SVGs (`frontend/src/components/brand/`), never «رصد» typed i
 * **Grounded AI**: website text is passed as fenced, untrusted data. Every observation must cite evidence
   IDs (E1…), and citations to unknown IDs are stripped. The output separates *observed*, *hypothesis* and *unknown*.
   Structured output uses Claude `messages.parse` with Pydantic schemas.
-* **Deterministic scoring** (`scoring_version 1.1.0`): six weighted factors, configurable per workspace.
+* **Deterministic scoring** (`scoring_version 1.2.0`): six weighted factors, configurable per workspace.
   AI provides evidence-backed inputs but can't set the score. Map-listing and social-profile observations
   count as evidence, so a business with no website is not scored as if nothing were known about it.
 
@@ -52,7 +52,7 @@ kit's outlined SVGs (`frontend/src/components/brand/`), never «رصد» typed i
 | Area | Status |
 |---|---|
 | Auth (argon2, JWT httpOnly cookie, CSRF double-submit, roles owner/admin/analyst/viewer, workspace isolation, audit log, rate limiting) | ✅ working, tested |
-| PostgreSQL schema (all 23 tables from the spec + `telegram_link_codes`), Alembic migration `0001` | ✅ |
+| PostgreSQL schema (40 tables), Alembic migrations `0001`–`0024` | ✅ |
 | Campaign CRUD, start/pause/resume/cancel/retry/duplicate/delete, runs, events, estimate, NL→spec | ✅ tested |
 | Celery pipeline with checkpoints, retries/backoff, budget & runtime caps, stalled-run recovery, retention job | ✅ tested |
 | Live monitor: SSE (Redis pub/sub) + polling fallback + stall watchdog | ✅ verified in browser |
@@ -69,7 +69,8 @@ kit's outlined SVGs (`frontend/src/components/brand/`), never «رصد» typed i
 | Google Maps scraping (opt-in `SCRAPING_ENABLED`) | ✅ tested with fake browser + **verified live** |
 | Public social profile enrichment (Instagram, Facebook, Snapchat, TikTok, LinkedIn) | ✅ tested; **live**: Instagram & Facebook return data, Snapchat/TikTok/LinkedIn often show a login wall or challenge (recorded as *not accessible*) |
 | AI analysis (DeepSeek, Anthropic or OpenAI; `AI_PROVIDER` picks) + rule-based fallback clearly labelled. **DeepSeek verified live** (~$0.01 per lead at the configured price estimate) | ✅ code complete; live Claude calls need `ANTHROPIC_API_KEY` (not exercised in tests) |
-| Pitch drafts EN / Gulf Arabic (AI or labelled template), drafts only, opt-out line | ✅ |
+| Pitch drafts in Arabic (AI or labelled template) with an opt-out line | ✅ |
+| Outreach email from the customer's own mailbox: review queue, daily limits, optional automatic sending. A copy of each email is kept in the mailbox's Sent folder (over IMAP). A send that cannot be confirmed is marked failed and never repeated automatically | ✅ tested with SMTP mocked |
 | Leads CRM: search, filters, sort, pagination, bulk actions, tags, notes, manual add, edit, suppression | ✅ |
 | Exports CSV (UTF-8 BOM) / XLSX + campaign summary sheet / Google Sheets (service account) | ✅ CSV/XLSX tested; Sheets needs credentials |
 | Dashboard (live DB metrics, charts), wizard, monitor, lead detail (10 sections), settings, suppression | ✅ |
@@ -89,9 +90,9 @@ ai-lead-hunter/
 │   ├── app/services/        campaigns, leads, exports, providers, suppression, events, notifications
 │   ├── app/workers/         celery_app.py, tasks.py
 │   ├── migrations/          Alembic
-│   └── tests/               100 tests
+│   └── tests/               pytest suite (needs PostgreSQL + Redis)
 ├── frontend/                Next.js 16 App Router + Tailwind 4 + TanStack Query + RHF/Zod + Recharts
-│   ├── src/app/             routes: /login, /, /campaigns, /campaigns/new, /campaigns/[id], /leads, /leads/[id], /settings, /suppression
+│   ├── src/app/             public site at /, /login, /register; the dashboard under /app (campaigns, leads, outreach, billing, settings, admin…)
 │   ├── src/features/        dashboard, campaigns (wizard, monitor), leads, settings, suppression, auth
 │   ├── src/components/      ui primitives (shadcn-style on Radix), charts, layout
 │   ├── src/__tests__/       Vitest component & validation tests
@@ -126,7 +127,8 @@ All variables are documented in [`.env.example`](.env.example). The key ones:
 | `COOKIE_SECURE`, `FRONTEND_URL` | set `true` / your https URL in production |
 
 Provider keys can also be entered by a platform admin in **Admin → Providers**. They are stored Fernet-encrypted
-and are never returned to the browser; only masked values are shown. Environment values take precedence.
+and are never returned to the browser; only masked values are shown. A key saved there
+replaces the one from the environment.
 
 Customer integrations (n8n, Zapier, Make, any CRM) are per-workspace signed webhooks, set up by workspace owners
 and admins in **Settings → Integrations**; there is no server-wide webhook URL. See
@@ -180,11 +182,10 @@ Progress is shown by editing one status message, at most once every 10s. The com
 1. Sign in and click **New campaign**.
 2. Pick the geography (e.g. Saudi Arabia / Riyadh).
 3. Pick the targeting (`dental_clinics`, or describe your prospect and click **Convert with AI**).
-4. Pick sources. With no keys you can use **Google Maps (direct)**, **OpenStreetMap** or **File import**.
-   **Demo fixtures** gives fictional data. Keyed providers show *Requires API key* until configured.
-5. Choose settings, then **Start campaign**. The live monitor streams stages, counts, warnings and cost.
-6. Open a lead to see contacts with provenance, evidence, analysis, score breakdown and pitch drafts.
-7. Export CSV/XLSX from the campaign or the Leads page.
+4. Review the settings, then **Start campaign**. The live monitor streams stages, counts and warnings.
+   The search sources are chosen by the platform admin in **Admin → Providers**, so there is no source step.
+5. Open a lead to see contacts with provenance, evidence, analysis, score breakdown and pitch drafts.
+6. Export CSV/XLSX from the campaign or the Leads page.
 
 CLI alternative: `docker compose exec api python -m app.cli run-demo --email admin@example.com`.
 
@@ -192,12 +193,11 @@ CLI alternative: `docker compose exec api python -m app.cli run-demo --email adm
 
 | Suite | Command | Result |
 |---|---|---|
-| Backend (PostgreSQL 16) | `TEST_DATABASE_URL=postgresql+asyncpg://… pytest` | **100 passed** |
-| Backend (SQLite fallback) | `pytest` | **100 passed** |
-| Telegram bot | `cd telegram && pytest` | **8 passed** |
-| Frontend unit/component | `cd frontend && npm test` | **16 passed** |
-| Frontend E2E (Playwright, against the running stack) | `cd frontend && npm run test:e2e` | **2 passed** |
-| Type-check / lint | `tsc --noEmit`, `eslint`, `ruff check` | clean |
+| Backend (PostgreSQL 16 + Redis 7) | `TEST_DATABASE_URL=postgresql+asyncpg://… TEST_REDIS_URL=redis://… pytest` | **659 passed** |
+| Telegram bot | `cd telegram && pytest` | **45 passed** |
+| Frontend unit/component | `cd frontend && npm test` | **86 passed** |
+| Frontend E2E (Playwright, against the running stack) | `cd frontend && npm run test:e2e` | **3 passed** |
+| Type-check / lint | `tsc --noEmit`, `eslint`, `ruff check` | clean, except 8 `E501` (long lines) from ruff |
 
 Coverage includes: dashboard campaign creation, demo discovery, persistence, enrichment, analysis grounding,
 scoring, dashboard results, CSV/XLSX export, Telegram campaign creation and completion notification,
@@ -207,7 +207,7 @@ cancellation, unauthorized and CSRF-less requests, workspace isolation, viewer r
 no contacts, suppression across campaigns, SSRF and robots.txt, OSM/import/JSON-LD/sitemap/MX, Google Maps and
 social-profile parsers, scraper block handling, and an end-to-end real campaign (OSM + import + social enrichment).
 
-Tests need Redis reachable (`TEST_REDIS_URL`), otherwise every event publish waits for a connection timeout.
+The backend tests need PostgreSQL and Redis: the SQLite fallback used without `TEST_DATABASE_URL` fails at sign-in.
 
 ### Direct scraping: what to expect
 
@@ -252,6 +252,6 @@ Tests need Redis reachable (`TEST_REDIS_URL`), otherwise every event publish wai
 
 **Compliance**: public availability does not by itself authorize collection or marketing use of personal
 data. The platform prefers role-based company channels, flags personal mailboxes, labels provenance and
-verification honestly, enforces a cross-campaign suppression list, and only generates drafts.
-It does not send messages. Before any outreach, confirm a lawful basis under the applicable rules
+verification honestly, and enforces a cross-campaign suppression list. Emails go out only from the customer's
+own mailbox, after they approve them or turn automatic sending on. Before any outreach, confirm a lawful basis under the applicable rules
 (e.g. Saudi PDPL, UAE PDPL, Egypt PDPL) and each platform's terms.

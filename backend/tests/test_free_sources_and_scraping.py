@@ -443,6 +443,13 @@ async def test_google_maps_block_keeps_collected_or_fails_cleanly(scraping_on):
         await GoogleMapsProvider(lambda c: blocked).search_businesses(Q, ctx())
 
 
+async def test_google_maps_connection_test_opens_its_own_browser(scraping_on, monkeypatch):
+    pages = FakePages({"/maps/search/": FEED})
+    monkeypatch.setattr("app.research.providers.google_maps.BrowserSession", lambda country: pages)
+    state = await GoogleMapsProvider().test_connection(ctx())  # as registered: without a session factory
+    assert state.status == ProviderStatus.CONNECTED and pages.closed
+
+
 # ----------------------------------------------------------------------------- end to end: OSM + import + social
 
 

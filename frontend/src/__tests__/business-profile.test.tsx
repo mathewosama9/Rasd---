@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BusinessProfileTab } from "@/features/settings/business-profile";
+import { dictionaries } from "@/i18n/dictionaries";
 import { I18nProvider } from "@/i18n/provider";
 
 function wrap(ui: React.ReactNode) {
@@ -15,6 +16,7 @@ function wrap(ui: React.ReactNode) {
   );
 }
 
+const KEYWORDS = dictionaries.en.business.keywords;
 const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
 
 const PROFILE = {
@@ -71,12 +73,14 @@ describe("my business tab", () => {
     await userEvent.click(await screen.findByRole("button", { name: /Suggest services for my category/ }));
     expect(screen.getByDisplayValue("Consumables")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Dental Clinics/ })).toBeInTheDocument(); // category targets added
+    await userEvent.type(screen.getAllByLabelText(KEYWORDS)[0], "dental chairs, implants");
     await userEvent.type(screen.getByLabelText("Cities / governorates"), "Riyadh, المنوفية");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     const put = spy.mock.calls.find(([u, i]) => String(u).endsWith("/profile") && (i as RequestInit)?.method === "PUT");
     const body = JSON.parse(String((put![1] as RequestInit).body));
     expect(body.offerings.map((o: { name: string }) => o.name)).toEqual(["Dental chairs", "Consumables"]);
     expect(body.offerings[0].id).toBe("o_1");
+    expect(body.offerings[0].keywords).toEqual(["dental chairs", "implants"]);
     expect(body.target_industries).toEqual(["dental_clinics"]);
     expect(body.target_cities).toEqual(["Riyadh", "المنوفية"]);
   });
