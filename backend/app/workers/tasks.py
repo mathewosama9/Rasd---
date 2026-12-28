@@ -189,7 +189,7 @@ async def _write_outreach_drafts() -> dict:
 
 @celery_app.task(name="app.workers.tasks.send_outreach")
 def send_outreach() -> dict:
-    """Send the approved outreach emails whose cancel window has passed (services/drafts.py send_due)."""
+    """Send the next email of each workspace's outreach queue, if its time has come (services/drafts.py send_due)."""
     lock = sync_redis().lock("lock:outreach-send", timeout=60 * 10, blocking=False)
     if not lock.acquire(blocking=False):
         return {"skipped": "another sender run is active"}

@@ -3,28 +3,39 @@
 A campaign's outreach mode (Campaign.outreach["mode"]) decides what happens when it delivers a lead:
 - "off": nothing.
 - "review": a draft is written for the lead's best address and waits for the customer ("pending_review").
-- "auto": the draft is approved at once and sent after a short window in which the customer can still cancel it.
+- "auto": the draft is approved at once and joins the queue after a short window to cancel it.
+
+Every approval goes through `submit`, which puts the email in the workspace's queue; only a lead who already replied
+gets it at once. The queue (`send_due`, once a minute) lets one email out at a time, oldest approval first, with a
+random pause between two, in the client's office hours unless the workspace chose any time, and within a daily number
+that grows week by week (services/send_window.py). Nothing has a fixed time: the next email is chosen when the pause
+ends, so a cancelled email or a country that is closed never holds the others up; `forecast` estimates the times shown.
 
 Sending always goes through `send_email`: the suppression list, the daily and per-minute limits, the opt-out line and
-the outreach.sent webhook apply the same way to a click on the lead page and to the automatic sender. Automatic
-sending only uses a mailbox whose test message went through, and stops (keeping every draft) if the mailbox refuses
-our login. It claims a draft ("sending", committed) before talking to the mailbox, so an error or a dead worker after
-the message left can never send it a second time: the draft ends "failed" (unconfirmed) for the customer to check.
+the outreach.sent webhook apply the same way to the queue and to an immediate reply. Only a mailbox whose test message
+went through is used, and the queue stops (keeping every draft) if the mailbox refuses our login. It claims a draft
+("sending", committed) before talking to the mailbox, so an error or a dead worker after the message left can never
+send it a second time: the draft ends "failed" (unconfirmed) for the customer to check.
 """
 
 import logging
 import uuid
+from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.ratelimit import TooManyRequests
-from app.models import Business, BusinessContact, Campaign, OutreachActivity, OutreachDraft, User
-from app.models.enums import CampaignStatus, ContactType
+from app.models import Business, BusinessContact, Campaign, OutreachActivity, OutreachDraft, User, Workspace
+from app.models.enums import CampaignStatus, ContactType, CrmStatus
+from app.research.enrichment.email_check import domain_accepts_mail
 from app.services import outreach as svc
 from app.services import outreach_mail as mail
 from app.services import pitch as pitch_svc
+from app.services import send_window
 from app.services import webhooks as webhook_svc
 from app.services.suppression import business_is_suppressed, contact_is_suppressed, suppression_sets
 
@@ -34,14 +45,20 @@ OFF, REVIEW, AUTO = "off", "review", "auto"
 MODES = (OFF, REVIEW, AUTO)
 
 DRAFT, PENDING, APPROVED, SENT, FAILED, SKIPPED = "draft", "pending_review", "approved", "sent", "failed", "skipped"
-SENDING = "sending"  # claimed by the automatic sender; shown to the customer with the approved ones
+SENDING = "sending"  # claimed by the queue; shown to the customer with the approved ones
 STATUSES = (DRAFT, PENDING, APPROVED, SENDING, SENT, FAILED, SKIPPED)
 ACTIVE = (PENDING, APPROVED, SENDING)  # still on their way: a lead never gets a second one queued
+QUEUED = (APPROVED, SENDING)
+EDITABLE = (DRAFT, PENDING, APPROVED, FAILED)
 UNCONFIRMED = "unconfirmed"  # the error of a draft that may or may not have left the mailbox
 STUCK_AFTER = timedelta(minutes=10)  # "sending" for longer than this: the worker died
 
-CANCEL_WINDOW = timedelta(minutes=15)  # auto mode: time to cancel before an approved email goes out
-PER_TICK = 3  # emails one workspace sends per sender tick (one a minute): stays under the 5-a-minute cap
+QUEUE_ORDER = (OutreachDraft.approved_at.nulls_last(), OutreachDraft.created_at, OutreachDraft.id)
+
+CANCEL_WINDOW = timedelta(minutes=15)  # auto mode: time to cancel before an approved email joins the queue
+IN_CONVERSATION = (CrmStatus.REPLIED, CrmStatus.MEETING_SCHEDULED)  # they expect an answer: never made to wait
+# Refusals about the address: the draft ends "failed" so the customer can pick another one. Others: "skipped".
+BAD_ADDRESS = ("not_email", "invalid_contact", "no_mail_server")
 
 
 def mode_of(campaign: Campaign | None) -> str:
@@ -63,8 +80,10 @@ def _refuse(message: str, code: str) -> svc.OutreachRefused:
     return svc.OutreachRefused(message, code=code)
 
 
-async def check_recipient(db: AsyncSession, b: Business, contact: BusinessContact) -> None:
-    """Raise OutreachRefused when this lead or address must not get an email."""
+async def check_recipient(
+    db: AsyncSession, b: Business, contact: BusinessContact, mx: dict[str, bool | None] | None = None
+) -> None:
+    """Raise OutreachRefused when this lead or address must not get an email. `mx`: domains already looked up."""
     sets = await suppression_sets(db, b.workspace_id)
     if business_is_suppressed(b, sets):
         raise _refuse("This lead is marked Do Not Contact", "do_not_contact")
@@ -75,6 +94,11 @@ async def check_recipient(db: AsyncSession, b: Business, contact: BusinessContac
         raise _refuse("This contact is on the suppression list", "suppressed")
     if contact.verification_status == "invalid":
         raise _refuse("This email address was marked invalid", "invalid_contact")
+    if get_settings().email_mx_check:
+        # A failed lookup (None) is our problem, not the address's: only a clear "no mail server" refuses it.
+        domain = contact.value.strip().rpartition("@")[2].lower()
+        if await domain_accepts_mail(domain, {} if mx is None else mx) is False:
+            raise _refuse("This address's domain has no mail server", "no_mail_server")
 
 
 async def send_email(
@@ -125,6 +149,74 @@ async def send_email(
     return activity
 
 
+# ---------------------------------------------------------------- approving: into the queue
+
+
+def _enqueue(draft: OutreachDraft, user_id: uuid.UUID | None, *, wait: timedelta = timedelta(0)) -> None:
+    now = datetime.now(UTC)
+    draft.status, draft.error = APPROVED, None
+    draft.approved_by, draft.approved_at, draft.send_after = user_id, now, now + wait
+
+
+def take_out(draft: OutreachDraft, status: str, error: str | None = None) -> None:
+    """Move a draft to a status outside the queue."""
+    draft.status, draft.error = status, error
+    draft.approved_at = draft.send_after = None
+
+
+def refused_status(code: str | None) -> str:
+    return FAILED if code in BAD_ADDRESS else SKIPPED
+
+
+def new_draft(
+    business_id: uuid.UUID, author_id: uuid.UUID, source: OutreachDraft | None, body: str
+) -> OutreachDraft:
+    """A row for an email written by hand on the lead page. What `source` holds besides the email (the WhatsApp
+    message, the proposal summary...) comes along, because the lead page shows the newest draft."""
+    kept = {
+        k: getattr(source, k)
+        for k in ("language", "tone", "length", "service", "short_intro", "whatsapp_message", "follow_up",
+                  "proposal_summary")
+    } if source else {"language": "ar" if mail.is_arabic(body) else "en", "tone": "professional", "length": "short"}
+    return OutreachDraft(business_id=business_id, author_id=author_id, provider="manual", status=DRAFT, **kept)
+
+
+async def submit(
+    db: AsyncSession,
+    b: Business,
+    contact: BusinessContact,
+    draft: OutreachDraft,
+    *,
+    user_id: uuid.UUID | None,
+    may_send_now: bool = True,
+    mx: dict[str, bool | None] | None = None,
+) -> bool:
+    """The customer approved this email: queue it, or send it now to a lead who already replied (unless
+    `may_send_now` is off: many approvals at once always queue). Returns whether it was sent. The caller commits."""
+    creds = await mail.stored(db, b.workspace_id)
+    if not mail.connected(creds):
+        raise mail.NoMailbox()
+    if not mail.can_auto_send(creds):
+        raise _refuse("Send a test message from your mailbox before approving emails", "mailbox_not_verified")
+    # Two approvals for one lead wait for each other here, so the second one sees the first.
+    await db.execute(select(Business.id).where(Business.id == b.id).with_for_update(key_share=True))
+    if await db.scalar(
+        select(OutreachDraft.id).where(OutreachDraft.business_id == b.id, OutreachDraft.status.in_(QUEUED)).limit(1)
+    ):
+        raise _refuse("An email to this lead is already in the queue", "already_queued")
+    draft.contact_id = contact.id
+    if may_send_now and b.crm_status in IN_CONVERSATION:
+        draft.approved_by = user_id
+        await send_email(
+            db, b, contact, draft.email_subject, draft.email_body, user_id=user_id, draft=draft,
+            follow_up_days=draft.follow_up_days,
+        )
+        return True
+    await check_recipient(db, b, contact, mx)
+    _enqueue(draft, user_id)
+    return False
+
+
 # ---------------------------------------------------------------- writing drafts for delivered leads
 
 
@@ -161,9 +253,7 @@ async def queue_for_lead(db: AsyncSession, campaign_id: uuid.UUID, business_id: 
     )
     draft.contact_id = recipient.id
     if mode == AUTO:
-        draft.status = APPROVED
-        draft.approved_by = campaign.created_by
-        draft.send_after = datetime.now(UTC) + CANCEL_WINDOW
+        _enqueue(draft, campaign.created_by, wait=CANCEL_WINDOW)
     else:
         draft.status = PENDING
     await db.commit()
@@ -280,31 +370,101 @@ async def notify_review_ready(db: AsyncSession, campaign: Campaign) -> None:
     )
 
 
-# ---------------------------------------------------------------- the automatic sender
+# ---------------------------------------------------------------- the queue
 
 
-async def _next_due(db: AsyncSession, workspace_id: uuid.UUID, now: datetime) -> OutreachDraft | None:
+@dataclass(frozen=True)
+class _Waiting:
+    id: uuid.UUID
+    send_after: datetime
+    country: str | None  # whose office hours apply
+
+
+async def _waiting(db: AsyncSession, workspace_id: uuid.UUID) -> list[_Waiting]:
+    """The workspace's queue in sending order."""
+    rows = await db.execute(
+        select(OutreachDraft.id, OutreachDraft.send_after, Business.country, Campaign.country)
+        .join(Business, Business.id == OutreachDraft.business_id)
+        .outerjoin(Campaign, Campaign.id == OutreachDraft.campaign_id)
+        .where(Business.workspace_id == workspace_id, OutreachDraft.status == APPROVED)
+        .order_by(*QUEUE_ORDER)
+    )
+    return [
+        _Waiting(id_, send_after or datetime.min.replace(tzinfo=UTC), send_window.known_country(lead, campaign))
+        for id_, send_after, lead, campaign in rows.all()
+    ]
+
+
+def _first_ready(queue: Iterable[_Waiting], hours: str, at: datetime) -> _Waiting | None:
+    """The oldest approval that may leave at `at`: its cancel window has passed and its country is open."""
+    is_open: dict[str | None, bool] = {}
+    for w in queue:
+        if w.country not in is_open:
+            is_open[w.country] = send_window.is_open(hours, w.country, at)
+        if is_open[w.country] and w.send_after <= at:
+            return w
+    return None
+
+
+async def _next_due(
+    db: AsyncSession, workspace_id: uuid.UUID, hours: str, now: datetime
+) -> OutreachDraft | None:
+    ready = _first_ready(await _waiting(db, workspace_id), hours, now)
+    if ready is None:
+        return None
+    # None when the customer is changing it at this moment: the next tick looks again.
     return await db.scalar(
         select(OutreachDraft)
-        .join(Business, Business.id == OutreachDraft.business_id)
-        .where(
-            Business.workspace_id == workspace_id,
-            OutreachDraft.status == APPROVED,
-            OutreachDraft.send_after <= now,
-        )
-        .order_by(OutreachDraft.send_after)
-        .limit(1)
-        .with_for_update(of=OutreachDraft, skip_locked=True)
+        .where(OutreachDraft.id == ready.id, OutreachDraft.status == APPROVED)
+        .with_for_update(skip_locked=True)
         .execution_options(populate_existing=True)
     )
 
 
-async def _postpone(db: AsyncSession, workspace_id: uuid.UUID, until: datetime) -> None:
-    ids = select(OutreachDraft.id).join(Business, Business.id == OutreachDraft.business_id).where(
-        Business.workspace_id == workspace_id, OutreachDraft.status == APPROVED, OutreachDraft.send_after < until
+async def queue_limit(db: AsyncSession, workspace_id: uuid.UUID, now: datetime | None = None) -> int:
+    """How many emails the queue may bring today's total to."""
+    return send_window.daily_quota(
+        await mail.first_sent(db, workspace_id), await mail.daily_limit(db), now or datetime.now(UTC)
     )
+
+
+async def forecast(db: AsyncSession, workspace_id: uuid.UUID, now: datetime | None = None) -> dict[uuid.UUID, datetime]:
+    """About when each queued email will leave, by playing the queue forward with the average pause. Empty while the
+    mailbox cannot send."""
+    now = now or datetime.now(UTC)
+    limit = await mail.daily_limit(db)
+    if limit <= 0 or not mail.can_auto_send(await mail.stored(db, workspace_id)):
+        return {}
+    ws = await db.get(Workspace, workspace_id, populate_existing=True)
+    queue = await _waiting(db, workspace_id)
+    first = await mail.first_sent(db, workspace_id) or now
+    sent, at = await mail.sent_today(db, workspace_id, now), max(now, ws.outreach_next_at or now)
+    if at.date() != now.date():
+        sent = 0
+    gap = send_window.average_gap(ws.outreach_hours)
+    times: dict[uuid.UUID, datetime] = {}
+    while queue:
+        if sent >= send_window.daily_quota(first, limit, at):
+            later = _next_day(at)
+        elif ready := _first_ready(queue, ws.outreach_hours, at):
+            times[ready.id] = at
+            queue.remove(ready)
+            sent, later = sent + 1, at + gap
+        else:
+            later = min(send_window.next_open(ws.outreach_hours, w.country, max(at, w.send_after)) for w in queue)
+        if later.date() != at.date():
+            sent = 0
+        at = later
+    return times
+
+
+def _next_day(at: datetime) -> datetime:
+    return (at + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)  # UTC, like the daily count
+
+
+async def _set_next(db: AsyncSession, workspace_id: uuid.UUID, at: datetime | None) -> None:
     await db.execute(
-        update(OutreachDraft).where(OutreachDraft.id.in_(ids)).values(send_after=until).execution_options(
+        update(Workspace).where(Workspace.id == workspace_id).values(outreach_next_at=at).execution_options(
             synchronize_session=False
         )
     )
@@ -353,22 +513,28 @@ async def _settle_stuck(db: AsyncSession) -> None:
         await _unconfirmed(db, draft_id)
 
 
-async def _send_one(db: AsyncSession, draft: OutreachDraft, now: datetime) -> str:
+async def _send_one(db: AsyncSession, draft: OutreachDraft, next_at: datetime) -> str:
+    """Send one queued email. `next_at` (when the following one may leave) is saved together with the claim, before
+    the mailbox is contacted: a worker that dies in the middle cannot make two emails leave back to back."""
     draft_id = draft.id  # read before any rollback expires the objects
     b = await db.get(Business, draft.business_id)
     contact = await db.get(BusinessContact, draft.contact_id) if draft.contact_id else None
     if b is None or b.deleted_at is not None or contact is None:
-        draft.status, draft.error = SKIPPED, "gone"
+        take_out(draft, SKIPPED, "gone")
         await db.commit()
         return "skipped"
     workspace_id = b.workspace_id
     draft.status = SENDING
+    await _set_next(db, workspace_id, next_at)
     await db.commit()
     try:
-        await send_email(db, b, contact, draft.email_subject, draft.email_body, user_id=draft.approved_by, draft=draft)
+        await send_email(
+            db, b, contact, draft.email_subject, draft.email_body, user_id=draft.approved_by, draft=draft,
+            follow_up_days=draft.follow_up_days,
+        )
     except svc.OutreachRefused as exc:  # suppressed or invalidated since it was approved
         await db.rollback()
-        await _release(db, draft_id, SKIPPED, (exc.code or "refused")[:32])
+        await _release(db, draft_id, refused_status(exc.code), (exc.code or "refused")[:32])
         await db.commit()
         return "skipped"
     except mail.NoMailbox:  # disconnected since the tick began: it waits for a mailbox
@@ -389,49 +555,55 @@ async def _send_one(db: AsyncSession, draft: OutreachDraft, now: datetime) -> st
     except TooManyRequests as exc:
         await db.rollback()
         await _release(db, draft_id, APPROVED)
-        if getattr(exc, "code", None) == "daily_limit":
-            tomorrow = (now + timedelta(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
-            await _postpone(db, workspace_id, tomorrow)
-            await db.commit()
-            return "daily_limit"
         await db.commit()
-        return "minute_limit"
+        return "daily_limit" if exc.code == "daily_limit" else "minute_limit"
     await db.commit()
     return "sent"
 
 
 async def send_due(db: AsyncSession, now: datetime | None = None) -> dict[str, int]:
-    """One tick of the automatic sender: up to PER_TICK due emails for each workspace whose mailbox was tested and
-    is not paused. Drafts stay approved (and wait) while a mailbox is missing, untested or paused."""
+    """One tick of the queue: at most one email for each workspace, when its pause is over and today's number is not
+    reached. Drafts stay approved (and wait) while a mailbox is missing, untested or paused."""
     now = now or datetime.now(UTC)
     await _settle_stuck(db)
-    result = dict.fromkeys(("sent", "failed", "skipped", "paused", "daily_limit", "minute_limit", "waiting"), 0)
+    result = dict.fromkeys(
+        ("sent", "failed", "skipped", "paused", "daily_limit", "minute_limit", "waiting", "resting", "closed"), 0
+    )
     workspaces = (
         await db.scalars(
             select(Business.workspace_id)
             .join(OutreachDraft, OutreachDraft.business_id == Business.id)
-            .where(OutreachDraft.status == APPROVED, OutreachDraft.send_after <= now)
+            .where(OutreachDraft.status == APPROVED)
             .distinct()
         )
     ).all()
     await db.commit()
-    for ws in workspaces:
-        if not mail.can_auto_send(await mail.stored(db, ws)):
-            result["waiting"] += 1
-            continue
-        for _ in range(PER_TICK):
-            draft = await _next_due(db, ws, now)
-            if draft is None:
-                break
-            draft_id = draft.id
-            try:
-                outcome = await _send_one(db, draft, now)
-            except Exception:  # noqa: BLE001 - one broken draft must not stop the others
-                log.exception("automatic send failed", extra={"draft_id": str(draft_id)})
-                await db.rollback()
-                await _unconfirmed(db, draft_id)
-                outcome = "failed"
-            result[outcome] += 1
-            if outcome in ("waiting", "paused", "daily_limit", "minute_limit"):
-                break
+    for workspace_id in workspaces:
+        result[await _tick(db, workspace_id, now)] += 1
+        await db.commit()
     return result
+
+
+async def _tick(db: AsyncSession, workspace_id: uuid.UUID, now: datetime) -> str:
+    if not mail.can_auto_send(await mail.stored(db, workspace_id)):
+        return "waiting"
+    ws = await db.get(Workspace, workspace_id, populate_existing=True)
+    hours = ws.outreach_hours
+    if ws.outreach_next_at and ws.outreach_next_at > now:
+        return "resting"
+    if await mail.sent_today(db, workspace_id, now) >= await queue_limit(db, workspace_id, now):
+        return "daily_limit"
+    draft = await _next_due(db, workspace_id, hours, now)
+    if draft is None:
+        return "closed"
+    draft_id = draft.id
+    try:
+        outcome = await _send_one(db, draft, now + send_window.random_gap(hours))
+    except Exception:  # noqa: BLE001 - one broken draft must not stop the others
+        log.exception("sending a queued email failed", extra={"draft_id": str(draft_id)})
+        await db.rollback()
+        await _unconfirmed(db, draft_id)
+        outcome = "failed"
+    if outcome not in ("sent", "failed"):  # nothing left the mailbox: no pause is due
+        await _set_next(db, workspace_id, None)
+    return outcome

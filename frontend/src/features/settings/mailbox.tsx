@@ -39,7 +39,52 @@ export function MailboxTab({ canEdit }: { canEdit: boolean }) {
   const q = useMailbox();
   if (q.isLoading) return <LoadingState rows={3} />;
   if (q.error || !q.data) return <ErrorState error={q.error} onRetry={() => q.refetch()} />;
-  return <MailboxForm key={JSON.stringify(q.data)} data={q.data} canEdit={canEdit} />;
+  const { sent_today, queue_limit, hours, ...settings } = q.data;
+  return (
+    <div className="space-y-4">
+      {/* Keyed by the settings alone: an email sent meanwhile or a change of hours must not clear what is being typed. */}
+      <MailboxForm key={JSON.stringify(settings)} data={q.data} canEdit={canEdit} />
+      <SendingHours hours={hours} sentToday={sent_today} limit={queue_limit} canEdit={canEdit} />
+    </div>
+  );
+}
+
+/** When the emails in the queue may leave, and how fast. */
+function SendingHours({ hours, sentToday, limit, canEdit }: { hours: Mailbox["hours"]; sentToday: number; limit: number; canEdit: boolean }) {
+  const { t } = useI18n();
+  const s = t.mailboxSetup;
+  const qc = useQueryClient();
+  const save = useMutation({
+    mutationFn: (value: Mailbox["hours"]) => api<Mailbox>("/outreach/hours", { method: "PUT", body: { hours: value } }),
+    onSuccess: (box) => {
+      qc.setQueryData(["mailbox"], box);
+      void qc.invalidateQueries({ queryKey: ["drafts"] }); // the expected times
+      toast.success(t.common.saved);
+    },
+    onError: (e) => toast.error(outreachError(t, e)),
+  });
+  return (
+    <Card>
+      <CardContent className="space-y-4 p-6">
+        <div className="max-w-2xl space-y-1">
+          <p className="text-sm font-semibold">{s.hoursTitle}</p>
+          <p className="text-xs text-muted-foreground">{s.hoursHint}</p>
+        </div>
+        <div role="radiogroup" aria-label={s.hoursTitle} className="grid gap-2 sm:grid-cols-2">
+          {(["business", "any"] as const).map((k) => (
+            <button key={k} type="button" role="radio" aria-checked={hours === k} disabled={!canEdit || save.isPending}
+                    onClick={() => { if (hours !== k) save.mutate(k); }}
+                    className={cn("rounded-md border p-3 text-start transition-colors hover:bg-muted disabled:opacity-60",
+                      hours === k && "border-primary bg-primary/5")}>
+              <span className="block text-sm font-medium">{s.hours[k]}</span>
+              <span className="mt-1 block text-xs text-muted-foreground">{s.hoursNote[k]}</span>
+            </button>
+          ))}
+        </div>
+        <p className="text-xs text-muted-foreground">{s.ramp.replace("{n}", String(sentToday)).replace("{max}", String(limit))}</p>
+      </CardContent>
+    </Card>
+  );
 }
 
 function Step({ n, title, done, children }: { n: number; title: string; done?: boolean; children: React.ReactNode }) {
@@ -121,7 +166,7 @@ function MailboxForm({ data, canEdit }: { data: Mailbox; canEdit: boolean }) {
             {status}
             {data.connected ? (
               <span className="text-[11px] text-muted-foreground">
-                {s.usage.replace("{n}", String(data.sent_today)).replace("{max}", String(data.daily_limit))}
+                {s.usage.replace("{n}", String(data.sent_today)).replace("{max}", String(data.queue_limit))}
               </span>
             ) : null}
           </div>

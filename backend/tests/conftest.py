@@ -72,6 +72,22 @@ def _no_imap(monkeypatch):
     monkeypatch.setattr("app.services.sent_folder.public_addresses", refuse)
 
 
+@pytest.fixture(autouse=True)
+def no_mail_domains(monkeypatch) -> set[str]:
+    """No DNS from the outreach tests: every domain has a mail server except the ones a test adds here."""
+    domains: set[str] = set()
+
+    async def accepts(domain, cache):
+        return domain not in domains
+
+    async def check(names):
+        return {}
+
+    monkeypatch.setattr("app.services.drafts.domain_accepts_mail", accepts)
+    monkeypatch.setattr("app.api.v1.drafts.check_domains", check)
+    return domains
+
+
 @pytest.fixture
 async def db():
     async with get_sessionmaker()() as session:

@@ -237,7 +237,7 @@ export interface QueueItem {
   email_body: string;
   language: string;
   edited: boolean;
-  send_after: string | null;
+  expected_at: string | null; // an approved email: about when the queue will send it
   sent_at: string | null;
   error: string | null;
   created_at: string;
@@ -310,6 +310,13 @@ export interface Mailbox {
   paused: string | null;
   sent_today: number;
   daily_limit: number;
+  queue_limit: number; // today's number for the queue: grows week by week up to daily_limit
+  hours: "business" | "any";
+}
+
+export interface QueuedEmail {
+  status: "queued" | "sent";
+  expected_at: string | null;
 }
 
 export interface Provider {

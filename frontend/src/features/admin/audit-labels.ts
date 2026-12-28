@@ -46,6 +46,8 @@ const LABELS: Record<string, [en: string, ar: string]> = {
   "lead.qualified": ["Lead qualified", "تأهيل عميل محتمل"],
   "lead.status_changed": ["Lead status changed", "تغيير حالة عميل محتمل"],
   "lead.updated": ["Lead updated", "تعديل عميل محتمل"],
+  "outreach.email_queued": ["Email added to the sending queue", "إضافة رسالة إلى طابور الإرسال"],
+  "outreach.hours_saved": ["Sending hours saved", "حفظ أوقات الإرسال"],
   "outreach.email_sent": ["Email sent to a lead", "إرسال بريد لعميل محتمل"],
   "outreach.mailbox_removed": ["Sending mailbox removed", "إزالة صندوق الإرسال"],
   "outreach.mailbox_saved": ["Sending mailbox saved", "حفظ صندوق الإرسال"],

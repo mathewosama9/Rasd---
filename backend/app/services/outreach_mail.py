@@ -136,13 +136,17 @@ async def smtp_config(creds: dict[str, str]) -> mailer.SmtpConfig:
     )
 
 
+def is_arabic(text: str) -> bool:
+    return bool(_ARABIC.search(text))
+
+
 def with_opt_out(body: str) -> str:
     """Always add the opt-out line. Only our own exact line counts as present: a body that merely uses the word
     "إلغاء" or "unsubscribe" for something else still gets it."""
     text = body.rstrip()
     if any(line in text for line in OPT_OUT.values()):
         return text
-    lang = "ar" if _ARABIC.search(text) else "en"
+    lang = "ar" if is_arabic(text) else "en"
     return f"{text}\n\n{OPT_OUT[lang]}"
 
 
@@ -211,9 +215,9 @@ async def _serialize(db: AsyncSession, workspace_id: uuid.UUID) -> None:
         await db.execute(sql("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"outreach:{workspace_id}"})
 
 
-async def sent_today(db: AsyncSession, workspace_id: uuid.UUID) -> int:
+async def sent_today(db: AsyncSession, workspace_id: uuid.UUID, now: datetime | None = None) -> int:
     """Emails sent or attempted today (UTC) by this workspace: what the daily limit counts."""
-    start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    start = (now or datetime.now(UTC)).replace(hour=0, minute=0, second=0, microsecond=0)
     return (
         await db.scalar(
             select(func.count())
@@ -231,6 +235,15 @@ async def sent_today(db: AsyncSession, workspace_id: uuid.UUID) -> int:
 
 async def daily_limit(db: AsyncSession) -> int:
     return (await credit_svc.platform_settings(db)).outreach_daily_limit
+
+
+async def first_sent(db: AsyncSession, workspace_id: uuid.UUID) -> datetime | None:
+    """When this workspace sent its first outreach email: the start of its gradual daily limit."""
+    return await db.scalar(
+        select(func.min(OutreachActivity.created_at))
+        .join(Business, Business.id == OutreachActivity.business_id)
+        .where(Business.workspace_id == workspace_id, OutreachActivity.type == SENT_EMAIL)
+    )
 
 
 async def check_limits(db: AsyncSession, workspace_id: uuid.UUID) -> None:

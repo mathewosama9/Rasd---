@@ -13,7 +13,7 @@ from app.services import drafts as drafts_svc
 from app.services import mailer
 from app.services import outreach_mail as mail
 from app.services import pitch as pitch_svc
-from tests.test_outreach import MAILBOX, _activities, _connect, _fresh, _lead, sent  # noqa: F401 - fixture
+from tests.test_outreach import MAILBOX, _activities, _connect, _fresh, _lead, _verified, sent  # noqa: F401 - fixture
 
 
 class _NoAI:
@@ -30,11 +30,11 @@ def _no_ai(monkeypatch):
     monkeypatch.setattr(pitch_svc, "_ai", no_ai)
 
 
-async def _verified(client, sent):  # noqa: F811
-    await _connect(client)
-    r = await client.post("/api/v1/outreach/mailbox/test")
-    assert r.status_code == 200, r.text
-    sent.clear()
+@pytest.fixture(autouse=True)
+async def _any_time(db, owner):
+    """These tests run at any hour; office hours are tested in test_outreach_queue.py."""
+    owner[1].outreach_hours = "any"
+    await db.commit()
 
 
 async def _campaign(db, ws_id, mode: str, **kw) -> Campaign:
@@ -124,7 +124,7 @@ async def test_a_lead_already_contacted_or_suppressed_gets_no_draft(client, db, 
 # ---------------------------------------------------------------- the review queue
 
 
-async def test_edit_then_approve_sends_and_learns_the_style(client, db, owner, sent):  # noqa: F811
+async def test_edit_then_approve_queues_sends_and_learns_the_style(client, db, owner, sent):  # noqa: F811
     await _verified(client, sent)
     c = await _campaign(db, owner[1].id, "review")
     b, _ = await _lead(db, owner[1].id)
@@ -136,7 +136,8 @@ async def test_edit_then_approve_sends_and_learns_the_style(client, db, owner, s
     assert r.status_code == 200 and r.json()["edited"] is True
     r = await client.post(f"/api/v1/outreach/drafts/{d.id}/approve")
     assert r.status_code == 200, r.text
-    assert r.json()["status"] == "sent"
+    assert r.json()["status"] == "approved" and r.json()["expected_at"] and sent == []
+    assert (await drafts_svc.send_due(db))["sent"] == 1
     [(msg, _)] = sent
     assert msg["Subject"] == "موعد قصير" and "تنظيم المواعيد" in msg.get_content()
     assert (await _fresh(db, b)).crm_status == "contacted"
@@ -278,13 +279,13 @@ async def test_an_email_interrupted_while_sending_is_reported_not_resent(client,
     assert d.status == "failed" and d.error == "unconfirmed" and sent == []
 
 
-async def test_the_daily_limit_postpones_to_tomorrow(client, db, owner, sent, monkeypatch):  # noqa: F811
+async def test_the_daily_limit_keeps_the_email_waiting(client, db, owner, sent, monkeypatch):  # noqa: F811
     await _verified(client, sent)
 
-    async def one(db):
+    async def none_left(db):
         return 0
 
-    monkeypatch.setattr(mail, "daily_limit", one)
+    monkeypatch.setattr(mail, "daily_limit", none_left)
     c = await _campaign(db, owner[1].id, "auto")
     b, _ = await _lead(db, owner[1].id)
     await _delivered(db, c, b)
@@ -293,7 +294,7 @@ async def test_the_daily_limit_postpones_to_tomorrow(client, db, owner, sent, mo
     now = datetime.now(UTC) + timedelta(hours=1)
     assert (await drafts_svc.send_due(db, now=now))["daily_limit"] == 1
     [d] = await _drafts(db, bid)
-    assert d.status == "approved" and d.send_after.date() > now.date()
+    assert d.status == "approved" and sent == []
 
 
 # ---------------------------------------------------------------- style and templates

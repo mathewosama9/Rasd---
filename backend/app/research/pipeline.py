@@ -2619,7 +2619,7 @@ class CampaignPipeline:
             if accepts is False:
                 contact.verification_status = VerificationStatus.INVALID
                 contact.verified_at = datetime.now(UTC)
-                contact.usage_restrictions = f"Domain {domain} has no mail server (DNS MX/A check)."
+                contact.usage_restrictions = f"Domain {domain} has no mail server (DNS MX check)."
             elif accepts:
                 contact.confidence = min(contact.confidence + 0.05, 0.95)
 

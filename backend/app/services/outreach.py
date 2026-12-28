@@ -46,10 +46,12 @@ async def contact_of(db: AsyncSession, business: Business, contact_id: uuid.UUID
     return contact
 
 
-async def draft_of(db: AsyncSession, business: Business, draft_id: uuid.UUID | None) -> OutreachDraft | None:
+async def draft_of(
+    db: AsyncSession, business: Business, draft_id: uuid.UUID | None, *, lock: bool = False
+) -> OutreachDraft | None:
     if draft_id is None:
         return None
-    draft = await db.get(OutreachDraft, draft_id)
+    draft = await db.get(OutreachDraft, draft_id, with_for_update=lock)
     if draft is None or draft.business_id != business.id:
         raise NotFound("Draft not found")
     return draft

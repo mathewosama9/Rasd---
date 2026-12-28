@@ -94,6 +94,10 @@ class Workspace(UUIDPk, Timestamps, SoftDelete, Base):
     billing_exempt: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     # Set by the platform admin: members can no longer sign in or run campaigns.
     suspended_at: Mapped[datetime | None]
+    # The outreach queue (services/drafts.py): "business" (the client's office hours) or "any", and when the next
+    # email may leave. Columns, not `settings`: the sender and the settings page would overwrite each other there.
+    outreach_hours: Mapped[str] = mapped_column(String(16), default="business", server_default="business")
+    outreach_next_at: Mapped[datetime | None]
 
     members: Mapped[list["WorkspaceMember"]] = relationship(back_populates="workspace")
 

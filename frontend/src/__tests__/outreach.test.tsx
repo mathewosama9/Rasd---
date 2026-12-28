@@ -1,14 +1,17 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ConfirmProvider } from "@/components/ui/confirm";
 import { EmailDialog, outreachError, useWhatsappLogger } from "@/features/leads/outreach";
+import { OutreachQueuePage } from "@/features/outreach/queue";
 import { MailboxTab } from "@/features/settings/mailbox";
 import { dictionaries } from "@/i18n/dictionaries";
 import { I18nProvider } from "@/i18n/provider";
 import { ApiError } from "@/lib/api";
-import type { LeadDetail, Mailbox } from "@/types/api";
+import type { LeadDetail, Mailbox, QueueItem } from "@/types/api";
 
 function wrap(ui: React.ReactNode) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -25,7 +28,7 @@ const json = (body: unknown, status = 200) =>
 const MAILBOX: Mailbox = {
   connected: true, host: "smtp.example.com", port: 587, security: "starttls", username: "me@shop.example",
   from_name: "My Shop", from_email: "me@shop.example", password_set: true, verified: true, paused: null,
-  sent_today: 0, daily_limit: 50,
+  sent_today: 0, daily_limit: 50, queue_limit: 10, hours: "business",
 };
 
 const contact = (id: string, type: string, value: string, extra: Partial<LeadDetail["contacts"][number]> = {}) => ({
@@ -73,7 +76,8 @@ describe("send email dialog", () => {
 
   it("prefills the latest draft, offers only usable addresses, and sends the edited text", async () => {
     const spy = vi.spyOn(global, "fetch").mockImplementation(async (url) =>
-      String(url).includes("/outreach/email") ? json({}, 201) : json(MAILBOX));
+      String(url).includes("/outreach/email") ? json({ status: "queued", expected_at: null }, 201) : json(MAILBOX));
+    const success = vi.spyOn(toast, "success");
     const closed = vi.fn();
     wrap(<EmailDialog lead={LEAD} open onOpenChange={closed} />);
     const subject = await screen.findByDisplayValue("An idea for Lead Co");
@@ -83,6 +87,7 @@ describe("send email dialog", () => {
     await userEvent.type(subject, "Edited subject");
     await userEvent.click(screen.getByRole("button", { name: /Send/ }));
     await waitFor(() => expect(closed).toHaveBeenCalledWith(false));
+    expect(success).toHaveBeenCalledWith("Added to the sending queue");
     const call = spy.mock.calls.find(([u]) => String(u).includes("/leads/L1/outreach/email"));
     expect(JSON.parse(String((call![1] as RequestInit).body))).toEqual({
       contact_id: "C1", subject: "Edited subject", body: "Hello team", draft_id: "D1",
@@ -126,10 +131,59 @@ describe("sending mailbox settings", () => {
     expect(JSON.parse(String((put[1] as RequestInit).body))).toMatchObject({ password: "", from_name: "Shop 2", port: 587 });
   });
 
+  it("saves the sending hours without clearing what is being typed", async () => {
+    const spy = vi.spyOn(global, "fetch").mockImplementation(async (url) => {
+      if (String(url).endsWith("/auth/me")) return json({ user: { email: "me@shop.example" } });
+      return json(String(url).endsWith("/outreach/hours") ? { ...MAILBOX, hours: "any" } : MAILBOX);
+    });
+    wrap(<MailboxTab canEdit />);
+    await userEvent.type(await screen.findByLabelText("Password"), "typed");
+    expect(screen.getByRole("radio", { name: /office hours/ })).toBeChecked();
+    expect(screen.getByText("0 of 10 emails today")).toBeInTheDocument(); // this week's number, not the platform's 50
+    await userEvent.click(screen.getByRole("radio", { name: /Any time/ }));
+    await waitFor(() => expect(screen.getByRole("radio", { name: /Any time/ })).toBeChecked());
+    const put = spy.mock.calls.find(([u]) => String(u).endsWith("/outreach/hours"))!;
+    expect(JSON.parse(String((put[1] as RequestInit).body))).toEqual({ hours: "any" });
+    expect(screen.getByLabelText("Password")).toHaveValue("typed");
+  });
+
   it("is read-only for non-admins", async () => {
     vi.spyOn(global, "fetch").mockImplementation(async () => json(MAILBOX));
     wrap(<MailboxTab canEdit={false} />);
     expect(await screen.findByLabelText("SMTP server")).toBeDisabled();
     expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /Any time/ })).toBeDisabled();
+  });
+});
+
+describe("the review queue", () => {
+  const ITEM: QueueItem = {
+    id: "D1", status: "pending_review", business_id: "L1", business_name: "Lead Co", city: null, campaign_id: null,
+    campaign_name: null, contact_id: "C1", recipients: [{ id: "C1", value: "owner@lead.example", person_name: null, person_role: null }],
+    email_subject: "Hi", email_body: "Hello", language: "en", edited: false, expected_at: null, sent_at: null,
+    error: null, created_at: "2026-12-01T00:00:00Z",
+  };
+  const serve = (item: QueueItem, approved: QueueItem = item) =>
+    vi.spyOn(global, "fetch").mockImplementation(async (url) => {
+      const u = String(url);
+      if (u.endsWith("/auth/me")) return json({ user: { email: "me@shop.example" }, role: "owner" });
+      if (u.includes("/outreach/mailbox")) return json(MAILBOX);
+      if (u.includes("/drafts/counts")) return json({ pending_review: 1, approved: 0, sent: 0, failed: 0, skipped: 0 });
+      if (u.endsWith("/approve")) return json(approved);
+      return json({ items: u.includes("/outreach/drafts") ? [item] : [], total: 1, page: 1, page_size: 50 });
+    });
+
+  it("says that an approved email joined the queue, not that it was sent", async () => {
+    serve(ITEM, { ...ITEM, status: "approved" });
+    const success = vi.spyOn(toast, "success");
+    wrap(<ConfirmProvider><OutreachQueuePage /></ConfirmProvider>);
+    await userEvent.click(await screen.findByRole("button", { name: "Approve and add to queue" }));
+    await waitFor(() => expect(success).toHaveBeenCalledWith("Added to the sending queue"));
+  });
+
+  it("shows about when a queued email leaves", async () => {
+    serve({ ...ITEM, status: "approved", expected_at: "2027-01-05T08:00:00Z" });
+    wrap(<ConfirmProvider><OutreachQueuePage /></ConfirmProvider>);
+    expect(await screen.findByText(/Goes out around 5 Jan 2027/)).toBeInTheDocument();
   });
 });

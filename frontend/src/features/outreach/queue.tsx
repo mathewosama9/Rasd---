@@ -11,19 +11,15 @@ import { Button } from "@/components/ui/button";
 import { useConfirm } from "@/components/ui/confirm";
 import { Badge, Card, CardContent, Checkbox, Field, Input, Select, Tabs, TabsList, TabsTrigger, Textarea } from "@/components/ui/primitives";
 import { EmptyState, ErrorState, LoadingState, Spinner } from "@/components/ui/states";
-import { outreachError, useMailbox } from "@/features/leads/outreach";
+import { useMailbox } from "@/features/leads/outreach";
 import { useCampaigns, useMe } from "@/hooks/queries";
 import { useUrlParam } from "@/hooks/use-url-param";
 import { useI18n } from "@/i18n/provider";
 import { api } from "@/lib/api";
+import { formatDate } from "@/lib/utils";
 import type { Campaign, Page, QueueItem, QueueStatus } from "@/types/api";
 
 import { hubError, OUTREACH_SETTINGS, useDraftCounts } from "./hooks";
-
-/** Date and time: a scheduled email goes out within minutes, so the day alone says too little. */
-function formatTime(iso: string, locale: string) {
-  return new Intl.DateTimeFormat(locale === "ar" ? "ar" : "en-GB", { dateStyle: "medium", timeStyle: "short" }).format(new Date(iso));
-}
 
 const STATUSES = ["pending_review", "approved", "sent", "failed", "skipped"] as const satisfies readonly QueueStatus[];
 
@@ -67,7 +63,7 @@ function MailboxBar() {
         <CheckCircle2 className="size-4 text-success" />
         <span>{h.mailboxConnected.replace("{email}", "")}<span dir="ltr">{data.from_email}</span></span>
         <span className="text-xs text-muted-foreground">
-          · {t.mailboxSetup.usage.replace("{n}", String(data.sent_today)).replace("{max}", String(data.daily_limit))}
+          · {t.mailboxSetup.usage.replace("{n}", String(data.sent_today)).replace("{max}", String(data.queue_limit))}
         </span>
       </span>
       {!data.verified ? <span className="text-xs text-muted-foreground">{h.mailboxUntested}</span> : null}
@@ -93,8 +89,8 @@ function DraftCard({ item, selected, onSelect, canEdit }: { item: QueueItem; sel
       if (dirty) await save();
       return call("/approve");
     },
-    onSuccess: () => { toast.success(h.sent); refresh(); },
-    onError: (e) => { toast.error(outreachError(t, e) || hubError(t, e)); refresh(); },
+    onSuccess: (d) => { toast.success(d.status === "sent" ? h.sent : t.outreach.queued); refresh(); },
+    onError: (e) => { toast.error(hubError(t, e)); refresh(); },
   });
   const action = useMutation({
     mutationFn: (path: string) => call(path),
@@ -125,9 +121,9 @@ function DraftCard({ item, selected, onSelect, canEdit }: { item: QueueItem; sel
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {item.edited ? <Badge tone="indigo">{h.edited}</Badge> : null}
-            {item.status === "approved" && item.send_after ? <Badge tone="yellow">{h.scheduledFor.replace("{time}", formatTime(item.send_after, locale))}</Badge> : null}
+            {item.status === "approved" ? <Badge tone="yellow">{item.expected_at ? h.scheduledFor.replace("{time}", formatDate(item.expected_at, locale)) : h.queued}</Badge> : null}
             {item.status === "sending" ? <Badge tone="yellow">{h.sending}</Badge> : null}
-            {item.status === "sent" && item.sent_at ? <Badge tone="green">{h.sentAt.replace("{time}", formatTime(item.sent_at, locale))}</Badge> : null}
+            {item.status === "sent" && item.sent_at ? <Badge tone="green">{h.sentAt.replace("{time}", formatDate(item.sent_at, locale))}</Badge> : null}
             {item.status === "failed" ? <Badge tone="red">{h.failedReason.replace("{reason}", t.outreach.reasons[item.error ?? ""] ?? item.error ?? "")}</Badge> : null}
           </div>
         </div>
@@ -149,7 +145,7 @@ function DraftCard({ item, selected, onSelect, canEdit }: { item: QueueItem; sel
             {item.status === "pending_review" || item.status === "failed" ? (
               <>
                 <Button size="sm" disabled={busy || !contactId || !subject.trim() || !body.trim()} onClick={() => send.mutate()}>
-                  {send.isPending ? <Spinner /> : <Send />} {h.approveSend}
+                  {send.isPending ? <Spinner /> : <Send />} {h.approveQueue}
                 </Button>
                 {dirty ? <Button size="sm" variant="outline" disabled={busy} onClick={() => saveM.mutate()}>{h.saveChanges}</Button> : null}
                 <Button size="sm" variant="outline" disabled={busy} onClick={() => action.mutate("/regenerate")}>

@@ -1,7 +1,8 @@
 """Outreach: log a WhatsApp message, reply or call; send one email from the customer's own mailbox; follow-ups due;
-and the sending-mailbox settings. Automatic sending (a campaign in auto mode) lives in services/drafts.py."""
+and the sending-mailbox settings. The sending queue lives in services/drafts.py."""
 
 import uuid
+from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Query
@@ -10,12 +11,14 @@ from pydantic import BaseModel, EmailStr, Field
 from app.api.deps import DB, CurrentPrincipal, audit, require_role
 from app.core.errors import AppError
 from app.core.ratelimit import enforce
+from app.models import Workspace
 from app.models.enums import Role
 from app.schemas.common import Message, Page
 from app.schemas.lead import ActivityOut, LeadRow
 from app.services import drafts as drafts_svc
 from app.services import outreach as svc
 from app.services import outreach_mail as mail
+from app.services import send_window
 from app.services.leads import LeadFilters, get_business, paged_leads
 from app.services.suppression import business_is_suppressed, contact_is_suppressed, suppression_sets
 
@@ -48,6 +51,15 @@ class OutreachOut(BaseModel):
     last_contacted_at: str | None
 
 
+class EmailOut(BaseModel):
+    status: Literal["queued", "sent"]
+    expected_at: datetime | None = None  # about when the queue will send it
+
+
+class HoursIn(BaseModel):
+    hours: Literal["business", "any"]
+
+
 class MailboxIn(BaseModel):
     host: str = Field(min_length=3, max_length=253, pattern=r"^[A-Za-z0-9.-]+$")
     port: int = Field(ge=1, le=65535)
@@ -71,7 +83,9 @@ class MailboxOut(BaseModel):
     verified: bool = False  # a test message went through since the settings last changed
     paused: str | None = None  # automatic sending stopped ("auth": the mailbox refused our login)
     sent_today: int = 0
-    daily_limit: int = 0
+    daily_limit: int = 0  # the platform's limit
+    queue_limit: int = 0  # today's number for the queue: grows week by week up to daily_limit
+    hours: str = send_window.BUSINESS  # when queued emails may leave: the client's office hours, or any time
 
 
 async def _mailbox_out(db, workspace_id: uuid.UUID, creds: dict[str, str]) -> MailboxOut:  # noqa: ANN001
@@ -79,6 +93,8 @@ async def _mailbox_out(db, workspace_id: uuid.UUID, creds: dict[str, str]) -> Ma
         **mail.public_view(creds),
         sent_today=await mail.sent_today(db, workspace_id),
         daily_limit=await mail.daily_limit(db),
+        queue_limit=await drafts_svc.queue_limit(db, workspace_id),
+        hours=(await db.get(Workspace, workspace_id)).outreach_hours,
     )
 
 
@@ -126,21 +142,29 @@ async def log_outreach(lead_id: uuid.UUID, body: LogIn, p: CurrentPrincipal, db:
     return _out(activity, b)
 
 
-@lead_router.post("/{lead_id}/outreach/email", response_model=OutreachOut, status_code=201,
+@lead_router.post("/{lead_id}/outreach/email", response_model=EmailOut, status_code=201,
                   dependencies=[require_role(Role.ANALYST)])
-async def send_outreach_email(lead_id: uuid.UUID, body: EmailIn, p: CurrentPrincipal, db: DB) -> OutreachOut:
-    """Send one email to one contact of this lead from the workspace's own mailbox, then record it. When it was
-    written from a draft, the draft is marked sent and the customer's edits teach the workspace's writing style."""
+async def send_outreach_email(lead_id: uuid.UUID, body: EmailIn, p: CurrentPrincipal, db: DB) -> EmailOut:
+    """An email to one contact of this lead: it joins the sending queue, or goes out now when the lead has already
+    replied. It keeps the draft it was written from, unless that one already went out: then it gets its own."""
     b = await get_business(db, p.workspace_id, lead_id)
     contact = await svc.contact_of(db, b, body.contact_id)
-    draft = await svc.draft_of(db, b, body.draft_id)
-    activity = await drafts_svc.send_email(
-        db, b, contact, body.subject, body.body, user_id=p.user.id, draft=draft, follow_up_days=body.follow_up_days
+    source = await svc.draft_of(db, b, body.draft_id, lock=True)
+    if source is not None and source.status in drafts_svc.EDITABLE:
+        draft = source
+    else:
+        draft = drafts_svc.new_draft(b.id, p.user.id, source, body.body)
+        db.add(draft)
+    draft.email_subject, draft.email_body, draft.follow_up_days = body.subject, body.body, body.follow_up_days
+    sent = await drafts_svc.submit(db, b, contact, draft, user_id=p.user.id)
+    await audit(
+        db, p, "outreach.email_sent" if sent else "outreach.email_queued", "business", b.id,
+        {"contact_id": str(contact.id)},
     )
-    await audit(db, p, "outreach.email_sent", "business", b.id, {"contact_id": str(contact.id)})
     await db.commit()
-    await db.refresh(activity)
-    return _out(activity, b)
+    if sent:
+        return EmailOut(status="sent")
+    return EmailOut(status="queued", expected_at=(await drafts_svc.forecast(db, p.workspace_id)).get(draft.id))
 
 
 @router.get("/follow-ups", response_model=Page[LeadRow])
@@ -184,6 +208,16 @@ async def delete_mailbox(p: CurrentPrincipal, db: DB) -> MailboxOut:
     await audit(db, p, "outreach.mailbox_removed", "workspace", p.workspace_id)
     await db.commit()
     return await _mailbox_out(db, p.workspace_id, {})
+
+
+@router.put("/hours", response_model=MailboxOut, dependencies=[require_role(Role.ADMIN)])
+async def put_hours(body: HoursIn, p: CurrentPrincipal, db: DB) -> MailboxOut:
+    """When queued emails may leave. Applies at once to the emails already waiting."""
+    ws = await db.get(Workspace, p.workspace_id)
+    ws.outreach_hours = body.hours
+    await audit(db, p, "outreach.hours_saved", "workspace", p.workspace_id, {"hours": body.hours})
+    await db.commit()
+    return await _mailbox_out(db, p.workspace_id, await mail.stored(db, p.workspace_id))
 
 
 @router.post("/mailbox/test", response_model=Message, dependencies=[require_role(Role.ADMIN)])
