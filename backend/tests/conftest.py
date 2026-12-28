@@ -32,6 +32,7 @@ from sqlalchemy import select  # noqa: E402
 
 from app.core.config import get_settings  # noqa: E402
 from app.core.db import get_engine, get_sessionmaker, reset_engine  # noqa: E402
+from app.core.safe_http import UnsafeURLError
 from app.core.security import hash_password  # noqa: E402
 from app.models import Base, User, Workspace, WorkspaceMember  # noqa: E402
 from app.models.enums import Role  # noqa: E402
@@ -59,6 +60,16 @@ def _unmanaged_unless_marked(request, monkeypatch):
     Tests marked `managed` check the client rule: the platform's ResearchDefaults replace those settings."""
     if request.node.get_closest_marker("managed") is None:
         monkeypatch.setattr("app.api.v1.campaigns._managed", lambda p, body: False)
+
+
+@pytest.fixture(autouse=True)
+def _no_imap(monkeypatch):
+    """Sending an outreach email also copies it over IMAP: never to a real server from a test."""
+
+    async def refuse(host):
+        raise UnsafeURLError(host)
+
+    monkeypatch.setattr("app.services.sent_folder.public_addresses", refuse)
 
 
 @pytest.fixture
