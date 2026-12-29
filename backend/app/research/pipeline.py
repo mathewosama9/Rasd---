@@ -625,6 +625,9 @@ class CampaignPipeline:
         except Exception as exc:
             log.exception("pipeline crashed")
             await self.db.rollback()
+            # The rollback expired both rows; reading them below would raise, and the failure never be recorded.
+            await self.db.refresh(self.campaign)
+            await self.db.refresh(self.run)
             final = CampaignStatus.FAILED
             self.campaign.last_error = f"{type(exc).__name__}: {exc}"[:1000]
             self.run.error = self.campaign.last_error
