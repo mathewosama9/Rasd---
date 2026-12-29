@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Eye, EyeOff } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useMemo, useState, useSyncExternalStore } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 
@@ -49,13 +49,17 @@ const fields: { name: Exclude<keyof RegisterValues, "nationality">; type: string
   { name: "password", type: "password", autoComplete: "new-password" },
 ];
 
+const noopSubscribe = () => () => {};
+
 export function RegisterForm() {
   const { t, locale, vmsg } = useI18n();
   const router = useRouter();
   const qc = useQueryClient();
   const [error, setError] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
-  const countries = useMemo(() => countryOptions(locale), [locale]);
+  // Only in the browser: its country names differ from the server's (another ICU version), which breaks hydration.
+  const mounted = useSyncExternalStore(noopSubscribe, () => true, () => false);
+  const countries = useMemo(() => (mounted ? countryOptions(locale) : []), [locale, mounted]);
   const trial = useQuery({ queryKey: ["public-trial"], queryFn: () => api<TrialTerms>("/public/trial") });
   const form = useForm<RegisterValues>({
     resolver: zodResolver(registerSchema),
