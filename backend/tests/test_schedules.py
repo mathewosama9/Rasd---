@@ -377,3 +377,22 @@ async def test_the_telegram_card_offers_weekly_repeat_only_where_it_can_repeat(d
     assert not has_repeat(cycle)
     text = completion_text(cycle, "ar", credits_used=4, new_clients=4)
     assert "العملاء الجدد في هذه الدورة: 4" in text and "بحث متكرر" in text
+
+
+async def test_one_broken_schedule_does_not_stop_the_others(db, owner, defaults, dispatched, monkeypatch):
+    first, second = await _template(db, owner, name="Broken"), await _template(db, owner, name="Fine")
+    broken = await _due(db, first)
+    fine = await _due(db, second)
+    broken_template, broken_id, fine_id = first.id, broken.id, fine.id
+    real = svc.campaign_svc.duplicate_campaign
+
+    async def duplicate(db_, template, *a, **kw):
+        if template.id == broken_template:
+            raise RuntimeError("boom")
+        return await real(db_, template, *a, **kw)
+
+    monkeypatch.setattr(svc.campaign_svc, "duplicate_campaign", duplicate)
+    result = await svc.run_due(db)
+    assert (result["started"], result["failed"]) == (1, 1)
+    assert await _count(db, Campaign, Campaign.schedule_id == fine_id) == 1
+    assert await _count(db, Campaign, Campaign.schedule_id == broken_id) == 0
