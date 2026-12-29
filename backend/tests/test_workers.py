@@ -171,11 +171,11 @@ async def test_a_crashed_pipeline_is_recorded_as_failed(db, monkeypatch):
     run_id, campaign_id = run.id, run.campaign_id
 
     async def crash(self):
-        raise RuntimeError("boom")
+        raise RuntimeError("INSERT ... secret")
 
     monkeypatch.setattr("app.research.pipeline.CampaignPipeline._discover_and_research", crash)
     assert await tasks._run(campaign_id, run_id) == "failed"
     status, error = (
         await db.execute(select(Campaign.status, Campaign.last_error).where(Campaign.id == campaign_id))
     ).one()
-    assert status == CampaignStatus.FAILED and error == "RuntimeError: boom"
+    assert status == CampaignStatus.FAILED and error == "Internal error (RuntimeError)"

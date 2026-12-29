@@ -10,6 +10,7 @@ from openpyxl import Workbook
 from app.core.safe_http import _decode
 from app.models import Campaign
 from app.models.enums import CampaignStatus
+from app.research.enrichment.normalize import parse_json
 from app.research.enrichment.website import research_website
 from app.research.pipeline import execute_campaign
 from app.research.providers.directories import profile_links
@@ -60,6 +61,18 @@ def test_a_broken_link_does_not_lose_a_directory_page():
 async def test_structured_data_never_holds_text_the_database_refuses():
     r = await _research(_ld('{"@type":"Dentist","url":"x","name":"Smile\\u0000","description":"Hi \\ud83d"}'))
     assert (r.structured_name, r.description) == ("Smile", "Hi")
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        (r'{"a":"x\u0000y"}', {"a": "xy"}),
+        (r'{"a":"x\\u0000u0000"}', {"a": r"x\u0000u0000"}),  # an escaped backslash, not a NUL
+        (r'{"a\u0000":["\ud83d","\ud83d\ude00"]}', {"a": ["", "\U0001f600"]}),
+    ],
+)
+def test_json_text_is_cleaned_after_decoding(text, value):
+    assert parse_json(text) == value
 
 
 @pytest.mark.parametrize("charset", ["punycode", "undefined", "unicode_escape", "idna", "utf-7", "a\0b"])

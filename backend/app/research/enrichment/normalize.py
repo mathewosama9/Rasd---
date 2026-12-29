@@ -72,17 +72,24 @@ def join_url(base: str, href: str | None) -> str:
         return ""
 
 
+def _storable(value: object) -> object:
+    if isinstance(value, str):
+        return value.replace("\0", "").encode("utf-8", "ignore").decode()
+    if isinstance(value, list):
+        return [_storable(v) for v in value]
+    if isinstance(value, dict):
+        return {_storable(k): _storable(v) for k, v in value.items()}
+    return value
+
+
 def parse_json(text: str) -> object:
     """JSON published by others, without the text PostgreSQL refuses to store: NULs and halves of a cut emoji.
     Raises ValueError for anything unreadable."""
     try:
         data = json.loads(text)
-        if re.search(r"\\u(0000|d[89a-f])", text, re.I):
-            clean = json.dumps(data, ensure_ascii=False).encode("utf-8", "ignore").decode()
-            data = json.loads(clean.replace("\\u0000", ""))
+        return _storable(data) if re.search(r"\\u(0000|d[89a-f])", text, re.I) else data
     except RecursionError as exc:
         raise ValueError("JSON nested too deeply") from exc
-    return data
 
 
 def normalize_domain(url_or_domain: str | None) -> str | None:
