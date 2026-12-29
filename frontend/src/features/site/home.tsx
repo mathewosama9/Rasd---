@@ -21,7 +21,6 @@ import {
 import Link from "next/link";
 import { useState } from "react";
 
-import SplitText from "@/components/react-bits/split-text";
 import SpotlightCard from "@/components/react-bits/spotlight-card";
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/i18n/provider";
@@ -29,7 +28,7 @@ import { api } from "@/lib/api";
 import { cn, formatPrice } from "@/lib/utils";
 import type { CreditPackage } from "@/types/api";
 
-import { ChatStory } from "./chat-story";
+import { CityStory } from "./city-story";
 import { CostCalculator } from "./cost-calculator";
 import { LivePreview } from "./live-preview";
 import { DecisionMakerMockup, LeadsTableMockup, MessageMockup, ScoreBadge, WhyCardMockup } from "./mockups";
@@ -47,45 +46,6 @@ const CARD_SURFACE = {
   "--spotlight-card-shadow": "none",
 } as React.CSSProperties;
 const WHY_ICONS = [Languages, Globe2, Wallet, MessageCircle];
-
-function Hero() {
-  const { t, locale } = useI18n();
-  const h = t.site.home;
-  return (
-    <section className="relative overflow-hidden px-4 pb-16 pt-12 md:px-6 md:pb-24 md:pt-20">
-      <div
-        aria-hidden
-        className="bg-grid pointer-events-none absolute inset-0 text-ink-900 [mask-image:radial-gradient(ellipse_at_top,black,transparent_75%)] dark:text-paper"
-      />
-      <RadarBackdrop className="-top-[24rem] end-[-22rem] size-[60rem]" />
-      <div className="relative mx-auto grid max-w-6xl items-center gap-14 lg:grid-cols-[1.05fr_1fr]">
-        <div>
-          <Eyebrow>{h.eyebrow}</Eyebrow>
-          <h1 className="mt-6 text-4xl font-bold leading-[1.15] tracking-tight text-balance md:text-6xl md:leading-[1.1]">
-            <SplitText tag="span" text={h.title} effect="blur" trigger="load" delay={70} duration={0.8} textAlign="start" className="!inline" />{" "}
-            <span className="relative isolate text-rasd-700 dark:text-rasd-300">
-              <SplitText tag="span" text={h.titleHighlight} effect="blur" trigger="load" delay={90} duration={0.9} textAlign="start" className="!inline" />
-              <span aria-hidden className="absolute inset-x-0 bottom-1 -z-10 h-3 rounded-full bg-signal-400/60 md:h-4" />
-            </span>
-          </h1>
-          <p className="mt-6 max-w-xl text-lg leading-relaxed text-muted-foreground text-pretty">{h.subtitle}</p>
-          <div className="mt-8 flex flex-wrap items-center gap-3">
-            <Button asChild variant="ink" size="xl">
-              <Link href="/register">
-                {h.ctaPrimary} <ForwardArrow />
-              </Link>
-            </Button>
-            <Button asChild variant="outline" size="xl">
-              <Link href="/how-it-works">{h.ctaSecondary}</Link>
-            </Button>
-          </div>
-          <TrialNote className="mt-4 text-sm text-muted-foreground" />
-        </div>
-        <ChatStory key={locale} />
-      </div>
-    </section>
-  );
-}
 
 function ProofBar() {
   const { t } = useI18n();
@@ -448,11 +408,11 @@ function PricingTeaser() {
 }
 
 export function HomePage() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const h = t.site.home;
   return (
     <>
-      <Hero />
+      <CityStory key={locale} />
       <ProofBar />
       <LivePreview fallback={<TryIt />} />
       <Problems />

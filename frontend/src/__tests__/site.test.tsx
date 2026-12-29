@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -56,16 +56,14 @@ describe("public site", () => {
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(dictionaries.ar.site.home.title);
   });
 
-  it("home tells the product as a full conversation, readable when nothing moves", async () => {
+  it("home tells the city story with every scene readable when nothing moves", () => {
     mockApi({ "/public/trial": trial });
     wrap(<HomePage />);
-    const { story, mockup } = dictionaries.en.site;
-    for (const line of [story.ask, story.sell, story.askWho, story.who, story.results, story.askWhy, story.askMessage]) {
-      expect(screen.getByText(line)).toBeInTheDocument();
+    const { city, mockup } = dictionaries.en.site;
+    for (const scene of Object.values(city.scenes)) {
+      expect(screen.getByRole("heading", { level: 2, name: scene.title })).toBeInTheDocument();
     }
-    expect(screen.getAllByText(mockup.openWhatsapp).length).toBeGreaterThan(0);
-    // jsdom has no matchMedia, which counts as "no motion": no player controls then.
-    await waitFor(() => expect(screen.queryByRole("button", { name: story.pause })).not.toBeInTheDocument());
+    for (const reason of mockup.why) expect(screen.getAllByText(reason).length).toBeGreaterThan(0);
   });
 
   it("use-cases page shows a block per type of business with a sample message", () => {

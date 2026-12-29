@@ -3,6 +3,10 @@
 /* Class-based dark mode (next-themes toggles .dark on <html>). */
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* The home page's scroll story is pinned and animated only where it can play (same query in city-story.tsx).
+   Elsewhere its scenes are ordinary blocks, one under the other. */
+@custom-variant cinema (@media (scripting: enabled) and (prefers-reduced-motion: no-preference) and (min-height: 620px));
+
 /*
  * Rasd (رصد) — رادار العملاء. Official palette from Rasd-Brand-Kit/02_Colors:
  *   Aubergine #1A0B2E (base, 55%)   Sand     #F6F1EA (light / paper, 20%)
@@ -179,6 +183,12 @@ html[lang="en"] .font-display {
   }
 }
 
+/* A label placed by its centre at the left/top set on it, over the home page's map. */
+@utility fixed-pin {
+  position: absolute;
+  translate: -50% -50%;
+}
+
 ::selection {
   background: #f04a1d;
   color: #1a0b2e;
@@ -244,10 +254,8 @@ html[dir="rtl"] .animate-marquee {
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 80 80'%3E%3Cpath d='M15 65V15A50 50 0 0 1 65 65Z'/%3E%3C/svg%3E") 0 0 / 56px 56px repeat;
 }
 
-/* The home page's chat story and split headline start hidden so the finished state never flashes before the
-   animation. Without JavaScript or with reduced motion everything stays visible. */
+/* The split headline starts hidden so it never flashes before its animation; visible without JavaScript. */
 @media (scripting: enabled) and (prefers-reduced-motion: no-preference) {
-  [data-story="pending"] [data-beat],
   .split-parent[data-pending] {
     visibility: hidden;
   }
