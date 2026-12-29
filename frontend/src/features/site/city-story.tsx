@@ -185,7 +185,7 @@ export function CityStory() {
           <Scene first>
             <Eyebrow onDark>{h.eyebrow}</Eyebrow>
             <h1 className="mt-6 text-[2.1rem] font-bold leading-[1.4] text-balance ltr:leading-[1.15] md:text-[min(3.4rem,7.2svh)] md:leading-[1.35]">
-              <SplitText tag="span" text={h.title} effect="blur" trigger="load" delay={70} duration={0.8} textAlign="start" className="!inline" />{" "}
+              <SplitText tag="span" text={h.title} effect="blur" trigger="load" delay={70} duration={0.8} textAlign="start" className="!block" />{" "}
               <SplitText
                 tag="span"
                 text={h.titleHighlight}
@@ -194,7 +194,7 @@ export function CityStory() {
                 delay={90}
                 duration={0.9}
                 textAlign="start"
-                className="!inline text-signal-400"
+                className="!block text-signal-400"
               />
             </h1>
             <p className="mt-5 max-w-xl leading-relaxed text-mist-100 text-pretty md:text-lg">{h.subtitle}</p>
@@ -287,7 +287,7 @@ export function CityStory() {
           </Scene>
 
           <div className="absolute inset-x-0 bottom-0 hidden cinema:block">
-            <div className="mx-auto flex max-w-6xl items-center justify-end gap-5 px-4 pb-4 text-sm text-mist-300 md:px-6">
+            <div className="mx-auto flex max-w-6xl items-center justify-end gap-3 whitespace-nowrap px-4 pb-4 text-xs sm:gap-5 sm:text-sm text-mist-300 md:px-6">
               <span data-hint className="inline-flex items-center gap-2 rounded-full bg-ink-950/85 px-3 py-1.5" aria-hidden>
                 <ArrowDown className="size-4 animate-bounce text-signal-400" /> {c.hint}
               </span>

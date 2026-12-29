@@ -77,8 +77,8 @@ export const siteEn = {
     metaDescription:
       "Tell Rasd what you sell and who you sell to. It finds matching businesses across the Middle East, gets their phone, WhatsApp and email, and explains why each one needs you.",
     eyebrow: "For service businesses that want new clients every month",
-    title: "Where will next month's clients come from?",
-    titleHighlight: "Rasd finds them, ready to contact.",
+    title: "Looking for clients?",
+    titleHighlight: "Rasd finds you clients in 16 Arab countries.",
     subtitle:
       "Stop waiting on referrals. Tell Rasd what you sell and who to, and it finds the businesses that actually need you: with the decision-maker's contact when available, a clear reason they need you, and a first message ready to send.",
     ctaPrimary: "Start free",
@@ -671,8 +671,8 @@ export const siteAr: typeof siteEn = {
     metaDescription:
       "أخبر رصد بما تبيعه ولمن تبيعه، وهو يجد الشركات المناسبة في الشرق الأوسط ويجمع أرقامها وواتسابها وبريدها، ويشرح لماذا تحتاجك كل واحدة.",
     eyebrow: "لشركات الخدمات التي تريد عملاء جدداً كل شهر",
-    title: "من أين سيأتي عملاء الشهر القادم؟",
-    titleHighlight: "رصد يجدهم لك، جاهزين للتواصل.",
+    title: "هل تبحث عن عملاء؟",
+    titleHighlight: "رصد يجد لك عملاء في 16 دولة عربية.",
     subtitle:
       "لا تنتظر التوصيات. قل لنا ماذا تبيع ولمن، ورصد يجد الشركات التي تحتاجك فعلاً: مع رقم صاحب القرار عند توفّره، وسبب واضح لحاجتها إليك، ورسالة أولى جاهزة للإرسال.",
     ctaPrimary: "ابدأ مجاناً",
