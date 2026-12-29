@@ -37,6 +37,14 @@ async def _any_time(db, owner):
     await db.commit()
 
 
+@pytest.fixture(autouse=True)
+async def _no_leftovers(db):
+    """The writer and the sender serve every workspace: what earlier tests left must not be counted in this one."""
+    await db.execute(update(CampaignLead).where(CampaignLead.outreach_state.is_(None)).values(outreach_state="old"))
+    await db.execute(update(OutreachDraft).where(OutreachDraft.status == "approved").values(status="skipped"))
+    await db.commit()
+
+
 async def _campaign(db, ws_id, mode: str, **kw) -> Campaign:
     c = Campaign(workspace_id=ws_id, name="Dentists", country="SA", industry="dental", status="completed",
                  outreach={"mode": mode}, **kw)
