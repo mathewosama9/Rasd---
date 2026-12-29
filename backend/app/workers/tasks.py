@@ -4,6 +4,7 @@ import threading
 import uuid
 from datetime import UTC, datetime, timedelta
 
+from redis.exceptions import LockError
 from sqlalchemy import select, update
 
 from app.core.config import get_settings
@@ -25,9 +26,11 @@ def _keep_lock(lock, stop: threading.Event) -> None:  # noqa: ANN001
     while not stop.wait(LOCK_RENEW_EVERY):
         try:
             lock.extend(LOCK_TTL, replace_ttl=True)
-        except Exception:  # noqa: BLE001 - lost the lock (Redis restart); the run itself carries on
-            log.warning("run lock renewal failed")
+        except LockError:  # someone else holds it, or Redis lost it; the run itself carries on
+            log.warning("run lock lost")
             return
+        except Exception:  # noqa: BLE001 - Redis unreachable for a moment: the lock is still ours until LOCK_TTL
+            log.warning("run lock renewal failed; trying again")
 
 
 @celery_app.task(name="app.workers.tasks.run_campaign", bind=True, max_retries=3, acks_late=True)

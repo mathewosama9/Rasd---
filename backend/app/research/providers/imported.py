@@ -1,11 +1,10 @@
 """Uploaded CSV/XLSX lists. Rows are parsed and validated at upload (`services/imports.py`); here they only
 become candidates, which the pipeline then enriches, analyses and scores like any other source."""
 
-import json
 import logging
 
 from app.models.enums import ProviderStatus
-from app.research.enrichment.normalize import homepage_url
+from app.research.enrichment.normalize import homepage_url, parse_json
 from app.research.providers.base import (
     BusinessCandidate,
     ProviderContext,
@@ -34,7 +33,7 @@ class ImportProvider:
         out: list[BusinessCandidate] = []
         for entry in query.manual_urls:
             try:
-                row = json.loads(entry)
+                row = parse_json(entry)
             except ValueError:
                 log.info("skipping non-JSON import row")
                 continue

@@ -11,6 +11,7 @@ hostname (SNI and certificate) and the Host header is unchanged.
 """
 
 import asyncio
+import codecs
 import ipaddress
 import socket
 import time
@@ -44,7 +45,10 @@ def _is_public_ip(ip: str) -> bool:
 
 
 def validate_url_shape(url: str) -> str:
-    parsed = urlparse(url.strip())
+    try:
+        parsed = urlparse(url.strip())
+    except ValueError as exc:  # e.g. an unclosed "[" in the host
+        raise UnsafeURLError("Not a valid URL") from exc
     if parsed.scheme not in ALLOWED_SCHEMES:
         raise UnsafeURLError(f"Scheme not allowed: {parsed.scheme!r}")
     if not parsed.hostname:
@@ -79,7 +83,7 @@ async def _resolve(host: str) -> list[str]:
     loop = asyncio.get_running_loop()
     try:
         infos = await loop.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-    except socket.gaierror as exc:
+    except (socket.gaierror, UnicodeError) as exc:  # UnicodeError: not a DNS name (an empty or over-long label)
         raise UnsafeURLError(f"DNS resolution failed for {host}") from exc
     return list(dict.fromkeys(i[4][0] for i in infos))
 
@@ -132,6 +136,20 @@ def pinned_transport() -> httpx.AsyncHTTPTransport:
     # httpx has no public hook for the network backend; swap it on the pool it built (same TLS/limits config).
     transport._pool._network_backend = PinnedPublicBackend()  # noqa: SLF001
     return transport
+
+
+# Python codecs that no web page uses: slow on large input (punycode), never decode, or rewrite the text.
+_NOT_WEB_CHARSETS = {"idna", "mbcs", "oem", "punycode", "raw_unicode_escape", "undefined", "unicode_escape", "utf_7"}
+
+
+def _decode(raw: bytes, declared: str | None) -> str:
+    """With the charset the site declares, or UTF-8 when it is missing or not a web charset ("utf8mb4", "none")."""
+    try:
+        if declared and codecs.lookup(declared).name.replace("-", "_") not in _NOT_WEB_CHARSETS:
+            return raw.decode(declared, errors="replace")
+    except (LookupError, ValueError):  # ValueError: a name with a NUL, or UnicodeError from an odd codec
+        pass
+    return raw.decode("utf-8", errors="replace")
 
 
 @dataclass
@@ -204,9 +222,18 @@ class SafeFetcher:
         limit = limit or self.max_bytes
         current = await self._check(url)
         for _ in range(self.max_redirects + 1):
-            async with self._client.stream("GET", current) as resp:
+            try:
+                request = self._client.build_request("GET", current)
+            except httpx.InvalidURL as exc:  # not an httpx.HTTPError
+                raise UnsafeURLError("Not a valid URL") from exc
+            resp = await self._client.send(request, stream=True)
+            try:
                 if resp.is_redirect and "location" in resp.headers:
-                    current = await self._check(urljoin(current, resp.headers["location"]))
+                    try:
+                        target = urljoin(current, resp.headers["location"])
+                    except ValueError as exc:
+                        raise UnsafeURLError("Redirect to an invalid URL") from exc
+                    current = await self._check(target)
                     continue
                 chunks: list[bytes] = []
                 size = 0
@@ -216,14 +243,15 @@ class SafeFetcher:
                         break
                     chunks.append(chunk)
                 raw = b"".join(chunks)
-                encoding = resp.charset_encoding or "utf-8"
                 return FetchResult(
                     url=str(resp.url),
                     status_code=resp.status_code,
                     content_type=resp.headers.get("content-type", ""),
-                    text=raw.decode(encoding, errors="replace"),
+                    text=_decode(raw, resp.charset_encoding),
                     fetched_at=time.time(),
                 )
+            finally:
+                await resp.aclose()
         raise UnsafeURLError("Too many redirects")
 
     async def get(self, url: str, limit: int | None = None) -> FetchResult:

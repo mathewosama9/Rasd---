@@ -5,7 +5,8 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from bot.i18n import t
 
 CREDIT_CODES = {"insufficient_credits": "msg_no_credits", "trial_expired": "msg_trial_expired",
-                "email_unverified": "msg_email_unverified"}
+                "email_unverified": "msg_email_unverified", "account_pending": "msg_account_pending",
+                "workspace_suspended": "msg_workspace_suspended"}
 
 
 async def show(event: Message | CallbackQuery, text: str, kb: InlineKeyboardMarkup | None = None,

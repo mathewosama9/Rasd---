@@ -158,6 +158,10 @@ STRINGS: dict[str, dict[str, str]] = {
                        "ar": "نفد رصيدك. اشحنه لتشغيل بحث جديد."},
     "msg_trial_expired": {"en": "Your free trial has ended. Top up to continue.",
                           "ar": "انتهت تجربتك المجانية. اشحن رصيدك للمتابعة."},
+    "msg_account_pending": {"en": "Your account is being reviewed. Your free credits start once it is approved.",
+                            "ar": "حسابك قيد المراجعة، وسيُفعَّل رصيدك المجاني فور الموافقة عليه."},
+    "msg_workspace_suspended": {"en": "This account is suspended. Please contact support.",
+                                "ar": "هذا الحساب موقوف. يُرجى التواصل مع الدعم."},
     "msg_email_unverified": {"en": "Confirm your email (check your inbox) to activate your free credits.",
                              "ar": "أكّد بريدك الإلكتروني (تفقّد صندوق الوارد) لتفعيل رصيدك المجاني."},
 

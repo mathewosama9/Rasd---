@@ -304,7 +304,7 @@ async def pick_country(cb: CallbackQuery, state: FSMContext, lang: str, api: Bac
 @router.message(StateFilter(NewCampaign.custom_country), TEXT_INPUT)
 async def custom_country(message: Message, state: FSMContext, lang: str, api: BackendClient) -> None:
     code = message.text.strip().upper()
-    if len(code) != 2 or not code.isalpha():
+    if len(code) != 2 or not (code.isascii() and code.isalpha()):
         await goto(message, state, "custom_country", lang, api, push=False)
         return
     await _after_country(message, state, code, lang, api)
@@ -392,7 +392,7 @@ async def pick_count(cb: CallbackQuery, state: FSMContext, lang: str, api: Backe
 @router.message(StateFilter(NewCampaign.custom_count), TEXT_INPUT)
 async def custom_count(message: Message, state: FSMContext, lang: str, api: BackendClient) -> None:
     raw = message.text.strip().translate(ARABIC_DIGITS)
-    if not raw.isdigit() or not 1 <= int(raw) <= 500:
+    if not raw.isdecimal() or not 1 <= int(raw) <= 500:
         await goto(message, state, "custom_count", lang, api, push=False)
         return
     await state.update_data(count=int(raw), editing=False)

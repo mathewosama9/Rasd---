@@ -1,8 +1,9 @@
 """Normalization helpers shared by discovery, deduplication and contact extraction."""
 
+import json
 import re
 import unicodedata
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import phonenumbers
 import tldextract
@@ -61,6 +62,34 @@ _LEGAL_SUFFIXES = re.compile(
     r"شركة|مؤسسة|ذ\.م\.م|المحدودة|للتجارة)\b",
     re.IGNORECASE,
 )
+
+
+def join_url(base: str, href: str | None) -> str:
+    """`href` as an absolute URL, or "" when it is not one ("http://[contact-form]", a common CMS leftover)."""
+    try:
+        return urljoin(base, (href or "").strip())
+    except ValueError:
+        return ""
+
+
+def _storable(value: object) -> object:
+    if isinstance(value, str):
+        return value.replace("\0", "").encode("utf-8", "ignore").decode()
+    if isinstance(value, list):
+        return [_storable(v) for v in value]
+    if isinstance(value, dict):
+        return {_storable(k): _storable(v) for k, v in value.items()}
+    return value
+
+
+def parse_json(text: str) -> object:
+    """JSON published by others, without the text PostgreSQL refuses to store: NULs and halves of a cut emoji.
+    Raises ValueError for anything unreadable."""
+    try:
+        data = json.loads(text)
+        return _storable(data) if re.search(r"\\u(0000|d[89a-f])", text, re.I) else data
+    except RecursionError as exc:
+        raise ValueError("JSON nested too deeply") from exc
 
 
 def normalize_domain(url_or_domain: str | None) -> str | None:

@@ -300,13 +300,14 @@ async def run_due(db: AsyncSession, limit: int = BATCH) -> dict[str, int]:
         s = await _claim(db, seen)
         if s is None:
             break
-        seen.append(s.id)
+        schedule_id = s.id  # read now: a rollback expires the row's attributes
+        seen.append(schedule_id)
         try:
             counts[await run_one(db, s)] += 1
         except Exception:  # noqa: BLE001 - one broken schedule must not stop the others; it is retried next tick
             await db.rollback()
             counts["failed"] += 1
-            log.exception("schedule cycle failed", extra={"schedule_id": str(s.id)})
+            log.exception("schedule cycle failed", extra={"schedule_id": str(schedule_id)})
     if any(counts.values()):
         log.info("schedules", extra=counts)
     return counts

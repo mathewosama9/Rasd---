@@ -8,6 +8,7 @@ from sqlalchemy import select, update
 
 from app.models import Business, BusinessContact, CampaignLead, JobEvent
 from app.models.enums import Role
+from app.research.providers import demo
 from tests.conftest import login, make_user, run_latest
 
 DEMO = {
@@ -19,6 +20,19 @@ DEMO = {
     "sources": [{"provider_key": "demo"}],
     "settings": {"target_count": 8, "max_companies": 10, "email_verification": True, "min_score": 40},
 }
+
+
+@pytest.fixture(autouse=True)
+def demo_supply(monkeypatch):
+    """The demo companies are drawn at random for each campaign, and in about 1 of 11 fewer than 8 of the 10 screened
+    have any contact. Every test gets the same draw (all 10 reachable) unless it picks another."""
+    real = demo.demo_profiles
+
+    def use(seed: str) -> None:
+        monkeypatch.setattr(demo, "demo_profiles", lambda query, _: real(query, seed))
+
+    use("seed-0")
+    return use
 
 
 async def create(client, body=None, start=True):
@@ -95,6 +109,16 @@ async def test_full_demo_campaign_flow(client, dispatched, db):
     assert {"discovery", "ai_analysis", "notify"} <= stages
     # Entries that count or name businesses beyond the delivered ones are the platform's, not the client's.
     assert not {"provider_done", "dedup_done", "scoring_done"} & {(e["data"] or {}).get("t") for e in events}
+
+
+async def test_a_short_supply_delivers_every_reachable_company(client, dispatched, demo_supply):
+    demo_supply("seed-22")  # 7 of the 10 screened companies have a phone, WhatsApp or email
+    camp = await create(client)
+    assert await run_latest(camp["id"]) == "completed"
+    s = (await client.get(f"/api/v1/campaigns/{camp['id']}")).json()["stats"]
+    assert s["target"] == 8 and s["unique_leads"] == 7
+    events = (await client.get(f"/api/v1/campaigns/{camp['id']}/events/history")).json()
+    assert any("7 of the 8 requested leads found" in e["message"] for e in events)
 
 
 async def test_reanalyze_touches_one_lead_and_respects_campaign_state(client, dispatched, db):

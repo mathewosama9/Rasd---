@@ -1,6 +1,5 @@
 """Pure HTML -> data parsers for scraped pages. No browser here, so every parser is unit-testable."""
 
-import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -8,6 +7,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from selectolax.lexbor import LexborHTMLParser as HTMLParser
 
+from app.research.enrichment.normalize import parse_json
 from app.research.scraping.selectors import BLOCK_MARKERS, LOGIN_MARKERS, MAPS
 
 FEATURE_ID_RE = re.compile(r"!1s(0x[0-9a-f]+:0x[0-9a-f]+)", re.I)
@@ -207,7 +207,7 @@ def _json_script(tree: HTMLParser, selector: str) -> object | None:
     if node is None:
         return None
     try:
-        return json.loads(node.text() or "")
+        return parse_json(node.text() or "")
     except ValueError:
         return None
 

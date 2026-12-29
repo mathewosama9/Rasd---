@@ -4,6 +4,7 @@ import random
 import uuid
 from decimal import Decimal
 
+import httpx
 import pytest
 from sqlalchemy import select
 
@@ -346,3 +347,63 @@ async def test_declined_payment_is_told_once_and_outages_are_not(buyer, db, usd_
     other = (await c.post("/api/v1/billing/paypal/orders", json={"package_id": str(usd_package.id)})).json()["order_id"]
     assert (await c.post("/api/v1/billing/paypal/capture", json={"order_id": other})).status_code == 502
     assert len(await failed_notes()) == 1  # it may still complete through the webhook
+
+
+# The webhook: the backup for a client who paid but never came back to the dashboard.
+
+
+@pytest.fixture
+async def paypal_event(app, fake_paypal, monkeypatch):
+    """Post an event as PayPal would; its signature check answers `ok`."""
+    async def verify(creds, headers, event):
+        return headers.get("paypal-transmission-sig") == "good"
+
+    monkeypatch.setattr(paypal, "verify_webhook", verify)
+
+    async def send(kind, resource=None, sig="good", **kw):
+        body = kw or {"json": {"event_type": kind, "resource": resource}}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+            return await c.post("/api/v1/payments/paypal/webhook", headers={"paypal-transmission-sig": sig}, **body)
+
+    return send
+
+
+def _captured(oid: str) -> dict:
+    return {"supplementary_data": {"related_ids": {"order_id": oid}}}
+
+
+async def _balance(db, ws) -> int:
+    w = await db.get(Workspace, ws.id)
+    await db.refresh(w)
+    return w.credit_balance
+
+
+async def test_webhook_grants_an_unreturned_payment_once(buyer, db, usd_package, fake_paypal, paypal_event):
+    c, ws = buyer
+    oid = (await c.post("/api/v1/billing/paypal/orders", json={"package_id": str(usd_package.id)})).json()["order_id"]
+    assert (await paypal_event("CHECKOUT.ORDER.APPROVED", {"id": oid}, sig="forged")).status_code == 400
+    assert await _balance(db, ws) == 0
+    for _ in range(2):  # PayPal repeats events
+        assert (await paypal_event("CHECKOUT.ORDER.APPROVED", {"id": oid})).status_code == 200
+        assert (await paypal_event("PAYMENT.CAPTURE.COMPLETED", _captured(oid))).status_code == 200
+    assert (await c.post("/api/v1/billing/paypal/capture", json={"order_id": oid})).status_code == 200
+    assert await _balance(db, ws) == 500
+
+
+async def test_a_payment_taken_after_the_checkout_was_closed_still_adds_its_credits(
+    buyer, db, usd_package, fake_paypal, paypal_event
+):
+    """The capture reached PayPal but its answer was lost, then the checkout was cancelled here: money was taken."""
+    c, ws = buyer
+    oid = (await c.post("/api/v1/billing/paypal/orders", json={"package_id": str(usd_package.id)})).json()["order_id"]
+    assert (await c.post("/api/v1/billing/paypal/cancel", json={"order_id": oid})).json()["status"] == "rejected"
+    # An approval alone takes no money: a cancelled checkout is not captured because of it.
+    assert (await paypal_event("CHECKOUT.ORDER.APPROVED", {"id": oid})).status_code == 200
+    assert fake_paypal["captures"] == [] and await _balance(db, ws) == 0
+    assert (await paypal_event("PAYMENT.CAPTURE.COMPLETED", _captured(oid))).status_code == 200
+    assert await _balance(db, ws) == 500
+
+
+@pytest.mark.parametrize("body", [b"", b"not json", b"[]", b'"x"'])
+async def test_a_malformed_webhook_is_refused_not_a_server_error(paypal_event, body):
+    assert (await paypal_event("", content=body)).status_code == 400

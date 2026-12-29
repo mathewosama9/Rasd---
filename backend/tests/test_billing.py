@@ -68,8 +68,10 @@ async def test_summary_for_trial_and_exempt_workspaces(metered, client, db):
 
 async def test_ledger_is_newest_first_and_paged(metered, db):
     mc, ws = metered
-    for n in (5, 3, 2):
-        await credit_svc.grant(db, ws.id, n, CreditKind.PURCHASE)
+    start = datetime.now(UTC)
+    for i, n in enumerate((5, 3, 2)):
+        tx = await credit_svc.grant(db, ws.id, n, CreditKind.PURCHASE)
+        tx.created_at = start + timedelta(seconds=i)  # the Windows clock can give all three the same time
         await db.commit()
     page = (await mc.get("/api/v1/billing/transactions", params={"page_size": 2})).json()
     assert page["total"] == 3 and [x["balance_after"] for x in page["items"]] == [10, 8]

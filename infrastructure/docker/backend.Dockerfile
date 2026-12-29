@@ -8,8 +8,9 @@ COPY backend/ ./
 RUN uv pip install --system --no-deps . && useradd --create-home --uid 1000 app && chown -R app /app
 USER app
 EXPOSE 8000
+# Longer than Caddy keeps an idle connection (2 min): closing first makes a reused one fail with a 502/500.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/api/v1/health').status==200 else 1)"
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-keep-alive", "130", "--proxy-headers", "--forwarded-allow-ips", "*"]
 
 # Worker image: adds headless Chromium for the opt-in scrapers (SCRAPING_ENABLED=true).
 FROM base AS worker

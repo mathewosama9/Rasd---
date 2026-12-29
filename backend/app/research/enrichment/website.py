@@ -23,7 +23,7 @@ from app.research.enrichment.decision_makers import (
     from_text,
 )
 from app.research.enrichment.location import map_points
-from app.research.enrichment.normalize import normalize_domain
+from app.research.enrichment.normalize import join_url, normalize_domain
 
 log = logging.getLogger(__name__)
 
@@ -189,7 +189,7 @@ async def research_website(
         to_visit: dict[str, str] = {}
         for a in tree.css("a[href]"):
             href = a.attributes.get("href") or ""
-            absolute = urljoin(home.url, href).split("#")[0]
+            absolute = join_url(home.url, href).split("#")[0]
             if normalize_domain(absolute) != domain or absolute.rstrip("/") == home.url.rstrip("/"):
                 continue
             kind = _classify_link(urlparse(absolute).path, a.text(strip=True))
@@ -293,7 +293,7 @@ def _apply_structured(result: WebsiteResearch, html: str) -> None:
             result.address = addr.strip()[:500] or None
         hours = entity.get("openingHours")
         if hours and not result.opening_hours:
-            result.opening_hours = (", ".join(hours) if isinstance(hours, list) else str(hours))[:300]
+            result.opening_hours = ", ".join(str(h) for h in (hours if isinstance(hours, list) else [hours]))[:300]
 
 
 SITEMAP_LOC_RE = re.compile(r"<loc>\s*([^<\s]+)\s*</loc>", re.I)

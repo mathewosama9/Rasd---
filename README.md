@@ -193,11 +193,11 @@ CLI alternative: `docker compose exec api python -m app.cli run-demo --email adm
 
 | Suite | Command | Result |
 |---|---|---|
-| Backend (PostgreSQL 16 + Redis 7) | `TEST_DATABASE_URL=postgresql+asyncpg://… TEST_REDIS_URL=redis://… pytest` | **659 passed** |
-| Telegram bot | `cd telegram && pytest` | **45 passed** |
-| Frontend unit/component | `cd frontend && npm test` | **86 passed** |
-| Frontend E2E (Playwright, against the running stack) | `cd frontend && npm run test:e2e` | **3 passed** |
-| Type-check / lint | `tsc --noEmit`, `eslint`, `ruff check` | clean, except 8 `E501` (long lines) from ruff |
+| Backend (PostgreSQL 16 + Redis 7) | `TEST_DATABASE_URL=postgresql+asyncpg://… TEST_REDIS_URL=redis://… pytest` | **749 passed**, 88% of lines covered |
+| Telegram bot | `cd telegram && pytest` | **54 passed** |
+| Frontend unit/component | `cd frontend && npm test` | **89 passed**, 46% of lines covered |
+| Frontend E2E (Playwright, against a running stack) | `cd frontend && npm run test:e2e` | **209 passed** |
+| Type-check / lint | `tsc --noEmit`, `eslint`, `ruff check` | clean, except 8 `E501` (long lines) and 1 `S110` (bot) from ruff |
 
 Coverage includes: dashboard campaign creation, demo discovery, persistence, enrichment, analysis grounding,
 scoring, dashboard results, CSV/XLSX export, Telegram campaign creation and completion notification,
@@ -206,6 +206,12 @@ cross-campaign, exclude option), failed and partial runs, pause/resume (includin
 cancellation, unauthorized and CSRF-less requests, workspace isolation, viewer restrictions, businesses with
 no contacts, suppression across campaigns, SSRF and robots.txt, OSM/import/JSON-LD/sitemap/MX, Google Maps and
 social-profile parsers, scraper block handling, and an end-to-end real campaign (OSM + import + social enrichment).
+
+`frontend/e2e/pages.spec.ts` opens every page in Arabic and English, on phone and desktop sizes, and fails on a console
+error, a 5xx answer or sideways scrolling. `.github/workflows/tests.yml` runs all the suites on pull requests and on `main`.
+
+On Windows, run Vitest from a path with a capital drive letter (`D:\…`): from `d:\…` it stops with "failed to find the
+current suite" (a Vitest bug).
 
 The backend tests need PostgreSQL and Redis: the SQLite fallback used without `TEST_DATABASE_URL` fails at sign-in.
 

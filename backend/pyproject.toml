@@ -1,7 +1,7 @@
 [project]
 name = "ai-lead-hunter-backend"
 version = "0.1.0"
-description = "Rasd — B2B lead discovery backend (FastAPI + Celery)"
+description = "Rasd â€” B2B lead discovery backend (FastAPI + Celery)"
 requires-python = ">=3.12"
 dependencies = [
   "fastapi>=0.115",
@@ -39,6 +39,7 @@ scraping = ["playwright>=1.48"]
 dev = [
   "pytest>=8.3",
   "pytest-asyncio>=0.24",
+  "pytest-cov>=6",
   "respx>=0.21",
   "aiosqlite>=0.20",
   "ruff>=0.6",
@@ -57,6 +58,10 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
 testpaths = ["tests"]
+
+[tool.coverage.run]
+# SQLAlchemy's async layer runs our code inside greenlets; without this those lines count as never run.
+concurrency = ["greenlet", "thread"]
 
 [tool.ruff]
 line-length = 120

@@ -7,6 +7,7 @@ import re
 import uuid
 
 from openpyxl import Workbook
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Font, PatternFill
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -185,7 +186,10 @@ _PHONE_CELL = re.compile(r"\+\d{6,15}")  # E.164, as exported: kept readable
 
 def _safe_cell(v: object) -> object:
     """Neutralise spreadsheet formula injection from scraped text: any text starting with a formula character
-    is prefixed with a quote, whatever follows ("-2+3+cmd|..." included). Only a bare phone number is exempt."""
+    is prefixed with a quote, whatever follows ("-2+3+cmd|..." included). Only a bare phone number is exempt.
+    Control characters are dropped: Excel files cannot hold them."""
+    if isinstance(v, str):
+        v = ILLEGAL_CHARACTERS_RE.sub("", v)
     if isinstance(v, str) and v.startswith(_FORMULA_START) and not _PHONE_CELL.fullmatch(v):
         return "'" + v
     return v
@@ -207,7 +211,7 @@ def to_xlsx(rows: list[list], summary: dict | None = None) -> bytes:
     if summary:
         s = wb.create_sheet("Campaign summary")
         for k, v in summary.items():
-            s.append([k, str(v) if isinstance(v, (dict, list)) else v])
+            s.append([k, _safe_cell(str(v) if isinstance(v, (dict, list)) else v)])
         s.column_dimensions["A"].width = 32
         s.column_dimensions["B"].width = 60
     out = io.BytesIO()
