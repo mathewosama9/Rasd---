@@ -29,6 +29,9 @@ export const siteEn = {
     terms: "Terms of use",
     rights: "© {year} Rasd. All rights reserved.",
     madeFor: "Built for businesses across the Middle East and North Africa.",
+    registry: "Registered with the Saudi Ministry of Commerce",
+    crNumber: "CR No. {cr}",
+    ministryLogoAlt: "Ministry of Commerce, Kingdom of Saudi Arabia",
   },
   mockup: {
     window: "Rasd · Leads",
@@ -605,6 +608,9 @@ export const siteAr: typeof siteEn = {
     terms: "شروط الاستخدام",
     rights: "© {year} رصد. جميع الحقوق محفوظة.",
     madeFor: "مصمَّم للشركات في الشرق الأوسط وشمال أفريقيا.",
+    registry: "مسجَّل لدى وزارة التجارة السعودية",
+    crNumber: "سجل تجاري رقم {cr}",
+    ministryLogoAlt: "وزارة التجارة، المملكة العربية السعودية",
   },
   mockup: {
     window: "رصد · العملاء",

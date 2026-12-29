@@ -15,6 +15,9 @@ import { cn } from "@/lib/utils";
 
 import { ForwardArrow } from "./parts";
 
+// Saudi commercial registration (Ministry of Commerce), shown in the footer.
+const COMMERCIAL_REGISTRATION = "7042380993";
+
 const LINKS = [
   { href: "/how-it-works", key: "howItWorks" },
   { href: "/use-cases", key: "useCases" },
@@ -219,9 +222,27 @@ function SiteFooter() {
         </div>
       </div>
       <div className="border-t border-white/10">
-        <p className="mx-auto max-w-6xl px-4 py-6 text-xs md:px-6">
-          {f.rights.replace("{year}", year ? String(year) : "").replace("  ", " ")}
-        </p>
+        <div className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-6 text-xs sm:flex-row sm:items-center sm:justify-between md:px-6">
+          <p>{f.rights.replace("{year}", year ? String(year) : "").replace("  ", " ")}</p>
+          <div className="flex items-center gap-3">
+            {/* eslint-disable-next-line @next/next/no-img-element -- small static badge; no resizing needed */}
+            <img
+              src="/brand/ksa-ministry-of-commerce.png"
+              alt={f.ministryLogoAlt}
+              width={48}
+              height={48}
+              loading="lazy"
+              className="size-12 shrink-0 rounded-lg bg-white object-contain"
+            />
+            <div className="leading-relaxed">
+              <p className="text-mist-500">{f.registry}</p>
+              <p className="font-semibold text-paper">
+                {f.crNumber.replace("{cr}", "")}
+                <span dir="ltr">{COMMERCIAL_REGISTRATION}</span>
+              </p>
+            </div>
+          </div>
+        </div>
       </div>
     </footer>
   );
