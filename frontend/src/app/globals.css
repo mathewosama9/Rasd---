@@ -243,3 +243,12 @@ html[dir="rtl"] .animate-marquee {
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 80 80'%3E%3Cpath d='M15 65V15A50 50 0 0 1 65 65Z'/%3E%3C/svg%3E") 0 0 / 56px 56px repeat;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 80 80'%3E%3Cpath d='M15 65V15A50 50 0 0 1 65 65Z'/%3E%3C/svg%3E") 0 0 / 56px 56px repeat;
 }
+
+/* The home page's chat story and split headline start hidden so the finished state never flashes before the
+   animation. Without JavaScript or with reduced motion everything stays visible. */
+@media (scripting: enabled) and (prefers-reduced-motion: no-preference) {
+  [data-story="pending"] [data-beat],
+  .split-parent[data-pending] {
+    visibility: hidden;
+  }
+}

@@ -175,14 +175,3 @@ export function MessageMockup({ className, text }: { className?: string; text?: 
     </div>
   );
 }
-
-/** Hero composition: the table with the analysis and message cards floating over it. */
-export function HeroMockup() {
-  return (
-    <div className="relative mx-auto w-full max-w-xl pb-28 lg:pb-16">
-      <LeadsTableMockup />
-      <WhyCardMockup className="absolute -bottom-2 start-[-0.5rem] w-64 sm:start-[-2rem] lg:-bottom-6" />
-      <MessageMockup className="absolute -bottom-10 end-[-0.5rem] hidden w-64 sm:block sm:end-[-1.5rem] lg:-bottom-20" />
-    </div>
-  );
-}

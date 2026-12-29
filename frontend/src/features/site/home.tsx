@@ -21,15 +21,18 @@ import {
 import Link from "next/link";
 import { useState } from "react";
 
+import SplitText from "@/components/react-bits/split-text";
+import SpotlightCard from "@/components/react-bits/spotlight-card";
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/i18n/provider";
 import { api } from "@/lib/api";
 import { cn, formatPrice } from "@/lib/utils";
 import type { CreditPackage } from "@/types/api";
 
+import { ChatStory } from "./chat-story";
 import { CostCalculator } from "./cost-calculator";
 import { LivePreview } from "./live-preview";
-import { DecisionMakerMockup, HeroMockup, LeadsTableMockup, MessageMockup, ScoreBadge, WhyCardMockup } from "./mockups";
+import { DecisionMakerMockup, LeadsTableMockup, MessageMockup, ScoreBadge, WhyCardMockup } from "./mockups";
 import { Ping, RadarBackdrop, Reveal } from "./motion";
 import { BeforeAfter, CtaBand, Eyebrow, Faq, ForwardArrow, Heading, Section, TrialNote } from "./parts";
 import { Testimonials } from "./testimonials";
@@ -38,10 +41,15 @@ import { UseCaseTabs } from "./use-cases";
 const PROBLEM_ICONS = [Clock, ListX, MessagesSquare];
 const STEP_ICONS = [Target, Radar, Send];
 const FEATURE_ICONS = [Sparkles, MessageCircle, Target, Gauge, MessageSquareText, Building2];
+const CARD_SURFACE = {
+  "--spotlight-card-surface": "var(--card)",
+  "--spotlight-card-border": "var(--border)",
+  "--spotlight-card-shadow": "none",
+} as React.CSSProperties;
 const WHY_ICONS = [Languages, Globe2, Wallet, MessageCircle];
 
 function Hero() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const h = t.site.home;
   return (
     <section className="relative overflow-hidden px-4 pb-16 pt-12 md:px-6 md:pb-24 md:pt-20">
@@ -54,9 +62,9 @@ function Hero() {
         <div>
           <Eyebrow>{h.eyebrow}</Eyebrow>
           <h1 className="mt-6 text-4xl font-bold leading-[1.15] tracking-tight text-balance md:text-6xl md:leading-[1.1]">
-            {h.title}{" "}
+            <SplitText tag="span" text={h.title} effect="blur" trigger="load" delay={70} duration={0.8} textAlign="start" className="!inline" />{" "}
             <span className="relative isolate text-rasd-700 dark:text-rasd-300">
-              {h.titleHighlight}
+              <SplitText tag="span" text={h.titleHighlight} effect="blur" trigger="load" delay={90} duration={0.9} textAlign="start" className="!inline" />
               <span aria-hidden className="absolute inset-x-0 bottom-1 -z-10 h-3 rounded-full bg-signal-400/60 md:h-4" />
             </span>
           </h1>
@@ -73,7 +81,7 @@ function Hero() {
           </div>
           <TrialNote className="mt-4 text-sm text-muted-foreground" />
         </div>
-        <HeroMockup />
+        <ChatStory key={locale} />
       </div>
     </section>
   );
@@ -105,7 +113,12 @@ function Problems() {
         {h.problems.map((p, i) => {
           const Icon = PROBLEM_ICONS[i] ?? Clock;
           return (
-            <Reveal key={p.title} delay={i * 80} className="flex flex-col rounded-2xl border bg-card p-7">
+            <Reveal key={p.title} delay={i * 80} className="flex">
+              <SpotlightCard
+                className="flex w-full flex-col rounded-2xl p-7"
+                spotlightColor="var(--color-signal-400)"
+                style={CARD_SURFACE}
+              >
               <span className="flex size-11 items-center justify-center rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-300">
                 <Icon className="size-5" aria-hidden />
               </span>
@@ -118,6 +131,7 @@ function Problems() {
                   {p.fix}
                 </span>
               </p>
+              </SpotlightCard>
             </Reveal>
           );
         })}

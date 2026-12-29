@@ -14,6 +14,7 @@ import { API_BASE } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 import { ForwardArrow } from "./parts";
+import { SmoothScroll } from "./smooth-scroll";
 
 // Saudi commercial registration (Ministry of Commerce), shown in the footer.
 const COMMERCIAL_REGISTRATION = "7042380993";
@@ -92,7 +93,7 @@ function SiteHeader() {
         scrolled || open ? "border-b bg-background/85 backdrop-blur-md" : "border-b border-transparent bg-transparent",
       )}
     >
-      <div className="mx-auto flex h-16 max-w-6xl items-center gap-8 px-4 md:px-6">
+      <div className="mx-auto flex h-[4.5rem] max-w-6xl items-center gap-8 px-4 md:h-20 md:px-6">
         <Link href="/" aria-label={t.appName}>
           <Lockup locale={locale} descriptor className="h-7" />
         </Link>
@@ -251,6 +252,7 @@ function SiteFooter() {
 export function SiteShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex min-h-screen flex-col bg-background text-foreground">
+      <SmoothScroll />
       <SiteHeader />
       <main className="flex-1">{children}</main>
       <SiteFooter />
