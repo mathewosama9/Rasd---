@@ -90,7 +90,7 @@ function ProviderCard({ p, canEdit }: { p: Provider; canEdit: boolean }) {
             <label htmlFor={`${p.key}-enabled`}>{t.settings.enabled}</label>
             <span className="text-muted-foreground">· {t.settings.usage}: {p.usage_month.requests} {t.settings.requests} · {formatMoney(p.usage_month.cost_usd)}</span>
           </div>
-          <div className="flex gap-1.5">
+          <div className="flex flex-wrap gap-1.5">
             {p.docs_url ? <Button asChild size="sm" variant="ghost"><a href={p.docs_url} target="_blank" rel="noopener noreferrer"><ExternalLink /> {t.common.docs}</a></Button> : null}
             {canEdit && fields.length ? (
               <Button size="sm" variant="outline" disabled={!Object.values(creds).some(Boolean) || save.isPending} onClick={() => save.mutate({ credentials: creds })}>{t.settings.save}</Button>
