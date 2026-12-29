@@ -275,9 +275,12 @@ async def paypal_cancel(body: PayPalOrderRef, p: CurrentPrincipal, db: DB) -> To
 async def paypal_webhook(request: Request, db: DB) -> dict:
     """Backup for a client who paid but never came back to the dashboard. Verified with PayPal; no session."""
     creds = await paypal.credentials(db)
-    event = await request.json()
+    try:
+        event = await request.json()
+    except ValueError:
+        event = None
     headers = {k.lower(): v for k, v in request.headers.items()}
-    if not creds or not await paypal.verify_webhook(creds, headers, event):
+    if not creds or not isinstance(event, dict) or not await paypal.verify_webhook(creds, headers, event):
         raise AppError("Invalid webhook", code="invalid_webhook", status_code=400)
     resource = event.get("resource") or {}
     kind = event.get("event_type")
@@ -289,8 +292,10 @@ async def paypal_webhook(request: Request, db: DB) -> dict:
     if not order_id:
         return {"ok": True}
     status = await db.scalar(select(TopUpRequest.status).where(TopUpRequest.provider_order_id == order_id))
-    if status != TopUpStatus.PENDING:
-        return {"ok": True}  # not ours, or already settled / cancelled
+    if status is None or status == TopUpStatus.APPROVED:
+        return {"ok": True}  # not ours, or already settled
+    if status != TopUpStatus.PENDING and kind != "PAYMENT.CAPTURE.COMPLETED":
+        return {"ok": True}  # cancelled here and not paid: leave it. Once captured, the money was taken: settle it
     order = await paypal.capture_order(creds, order_id)
     topup, granted = await paypal.settle(db, order_id, order)
     if granted:
