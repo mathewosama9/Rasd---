@@ -26,6 +26,13 @@ def _open_day() -> datetime:
 TUESDAY = _open_day()
 
 
+@pytest.fixture(autouse=True)
+async def _no_other_queued_emails(db):
+    """Emails approved by earlier tests (other workspaces) must not be sent or counted during this one."""
+    await db.execute(update(OutreachDraft).where(OutreachDraft.status == svc.APPROVED).values(status=svc.SKIPPED))
+    await db.commit()
+
+
 @pytest.fixture
 async def mailbox(client, sent):  # noqa: F811
     await _verified(client, sent)
