@@ -382,6 +382,9 @@ async def stream_events(campaign_id: uuid.UUID, p: CurrentPrincipal, db: DB, req
     campaign = await svc.get_campaign(db, p.workspace_id, campaign_id)
     su = p.user.is_superuser
     snapshot = campaign_out(campaign, su).model_dump(mode="json")
+    # Give the connection back now: the request's session lives as long as the stream, so a few open monitors
+    # would otherwise hold the whole pool and stop the API.
+    await db.close()
 
     async def gen():  # noqa: ANN202
         yield {"event": "snapshot", "data": json.dumps(snapshot, ensure_ascii=False)}
