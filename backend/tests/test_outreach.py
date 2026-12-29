@@ -370,12 +370,14 @@ async def test_internal_smtp_hosts_are_refused(client, db, owner, monkeypatch):
 async def daily_limit(db):
     s = await credit_svc.platform_settings(db)
     before = s.outreach_daily_limit
+    await db.commit()  # on an empty database the row was just made: an open transaction would block the API
 
     async def set_(n):
         s.outreach_daily_limit = n
         await db.commit()
 
     yield set_
+    await db.refresh(s)  # the API may have changed it: a stale copy would see nothing to save
     s.outreach_daily_limit = before
     await db.commit()
 
