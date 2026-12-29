@@ -8,6 +8,7 @@ from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 from sqlalchemy import text
 
+from app.api.deps import require_role
 from app.api.v1 import (
     admin,
     admin_insights,
@@ -38,6 +39,7 @@ from app.core.db import get_sessionmaker
 from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
 from app.core.redis import async_redis
+from app.models.enums import Role
 
 log = logging.getLogger(__name__)
 
@@ -125,7 +127,10 @@ def create_app() -> FastAPI:
     workspaces.add_api_route("/current", settings.get_workspace_settings, methods=["GET"])
     api.include_router(workspaces)
     analysis = APIRouter(prefix="/analysis", tags=["leads"])
-    analysis.add_api_route("/{lead_id}/run", leads.reanalyze, methods=["POST"])
+    # A route's own dependencies do not come along with its function: the role check is repeated here.
+    analysis.add_api_route(
+        "/{lead_id}/run", leads.reanalyze, methods=["POST"], dependencies=[require_role(Role.ANALYST)]
+    )
     api.include_router(analysis)
 
     @api.get("/health", tags=["health"])
