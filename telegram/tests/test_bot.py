@@ -740,3 +740,55 @@ async def test_get_more_without_enough_credits_offers_the_top_up(env):
     await feed(dp, bot, cb(LINKED, f"c:m10:{CAMPAIGN['id']}"))
     assert "not sufficient" in session.last().text
     assert any(b.callback_data == "b:pkgs" for b in buttons(session.last()))
+
+
+# Refusals and odd input ------------------------------------------------------------------------------
+
+async def _refuse(env, status: int, body, update: Update):
+    """Feed `update` while every campaign route answers with this refusal."""
+    dp, bot, session, backend = env
+    real = backend.handler
+
+    def handler(request):
+        if "/campaigns" in request.url.path:
+            return httpx.Response(status, json=body) if isinstance(body, dict) else httpx.Response(status, text=body)
+        return real(request)
+
+    dp.workflow_data["auth"].api._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    await feed(dp, bot, update)
+    return session
+
+
+async def test_html_in_a_backend_error_is_escaped(env):
+    session = await _refuse(env, 413, "<html><h1>Too large</h1></html>", msg(LINKED, "/campaigns"))
+    assert "&lt;h1&gt;" in session.last().text and "<h1>" not in session.last().text
+
+
+@pytest.mark.parametrize(("code", "text"), [("account_pending", "قيد المراجعة"), ("workspace_suspended", "موقوف")])
+async def test_account_refusals_are_translated(env, code, text):
+    body = {"error": {"code": code, "message": "English only"}}
+    session = await _refuse(env, 403, body, cb(ARABIC, f"c:resume:{CAMPAIGN['id']}"))
+    assert text in session.alerts()[-1] and "English" not in session.alerts()[-1]
+
+
+async def test_get_more_refusal_is_translated(env):
+    body = {"error": {"code": "trial_expired", "message": "English only"}}
+    session = await _refuse(env, 402, body, cb(ARABIC, f"c:m20:{CAMPAIGN['id']}"))
+    assert session.alerts() and "English" not in " ".join(session.alerts() + session.texts())
+
+
+@pytest.mark.parametrize("typed", ["²", "٠", "-5", "10.5"])
+async def test_a_count_that_is_not_a_whole_number_asks_again(env, typed):
+    dp, bot, session, _ = env
+    await feed(dp, bot, cb(LINKED, "m:new"), cb(LINKED, "w:mode:steps"), cb(LINKED, "w:country:SA"),
+               cb(LINKED, "w:city:skip"), cb(LINKED, "w:ind:dental_clinics"), cb(LINKED, "w:count:custom"),
+               msg(LINKED, typed))
+    assert "between 1 and 500" in session.last().text
+
+
+async def test_a_typed_country_must_be_a_latin_code(env):
+    dp, bot, session, _ = env
+    await feed(dp, bot, cb(LINKED, "m:new"), cb(LINKED, "w:mode:steps"), cb(LINKED, "w:country:other"))
+    asked = session.last().text
+    await feed(dp, bot, msg(LINKED, "مص"))
+    assert session.last().text == asked

@@ -1,6 +1,7 @@
 """Last-resort handlers: friendly translated errors, stale buttons and the no-op pager label."""
 import logging
 from contextlib import suppress
+from html import escape
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
@@ -50,5 +51,5 @@ async def on_error(event: ErrorEvent) -> bool:
         if cb:
             await cb.answer(text[:190], show_alert=True)
         elif msg:
-            await msg.answer(text)
+            await msg.answer(escape(text, quote=False))
     return True

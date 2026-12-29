@@ -72,10 +72,9 @@ async def campaign_action(cb: CallbackQuery, state: FSMContext, lang: str, api: 
         try:
             c = await api.more(uid, cid, count)
         except ApiError as exc:
-            if exc.code == "insufficient_credits":
-                await cb.message.answer(t("more_no_credits", lang), reply_markup=balance_kb(lang, True))
-            else:
-                await cb.message.answer(exc.message)
+            if exc.code != "insufficient_credits":
+                raise  # handlers/errors.py explains it in the user's language
+            await cb.message.answer(t("more_no_credits", lang), reply_markup=balance_kb(lang, True))
             await cb.answer()
             return
         done = c["status"] != "queued"
