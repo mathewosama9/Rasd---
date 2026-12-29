@@ -12,6 +12,14 @@ if config.config_file_name is not None:
 config.set_main_option("sqlalchemy.url", get_settings().sync_database_url)
 target_metadata = Base.metadata
 
+# Trigram search indexes, created by hand in 0018 because the models cannot express them on every database. Without
+# this, `alembic revision --autogenerate` would propose dropping them (and `alembic check` would fail).
+HAND_WRITTEN_SUFFIX = "_trgm"
+
+
+def include_object(obj, name, type_, reflected, compare_to):  # noqa: ANN001, ANN201
+    return not (type_ == "index" and reflected and compare_to is None and name.endswith(HAND_WRITTEN_SUFFIX))
+
 
 def run_migrations_offline() -> None:
     context.configure(
@@ -29,7 +37,9 @@ def run_migrations_online() -> None:
         config.get_section(config.config_ini_section, {}), prefix="sqlalchemy.", poolclass=pool.NullPool
     )
     with connectable.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata, compare_type=True)
+        context.configure(
+            connection=connection, target_metadata=target_metadata, compare_type=True, include_object=include_object
+        )
         with context.begin_transaction():
             context.run_migrations()
 
