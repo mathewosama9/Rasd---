@@ -57,7 +57,7 @@ services:
     image: rasd-backend
     mem_limit: 2g
     ports: !reset []
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "3", "--proxy-headers", "--forwarded-allow-ips", "*"]
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "3", "--timeout-keep-alive", "130", "--proxy-headers", "--forwarded-allow-ips", "*"]
     environment:
       <<: *redis-env
       ENVIRONMENT: production
