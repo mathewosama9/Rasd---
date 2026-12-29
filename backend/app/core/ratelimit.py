@@ -17,9 +17,9 @@ async def enforce(key: str, limit: int, window_seconds: int) -> None:
         r = async_redis()
         try:
             full = f"ratelimit:{key}"
-            count = await r.incr(full)
-            if count == 1:
-                await r.expire(full, window_seconds)
+            # One transaction: a counter left without an expiry would refuse this key for ever.
+            async with r.pipeline(transaction=True) as pipe:
+                count, _ = await pipe.incr(full).expire(full, window_seconds, nx=True).execute()
         finally:
             await r.aclose()
     except Exception as exc:  # noqa: BLE001 - an uncounted endpoint is an unlimited one
