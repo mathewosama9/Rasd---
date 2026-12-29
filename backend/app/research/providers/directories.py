@@ -15,7 +15,6 @@ budget and they are read side by side, so the first ones in the list cannot use 
 
 import asyncio
 import html as html_text
-import json
 import logging
 import re
 import unicodedata
@@ -42,7 +41,14 @@ from app.research.catalog import (
 )
 from app.research.directory_sites import Browse, Site
 from app.research.enrichment.contacts import EMAIL_RE, find_phones, social_profile_url
-from app.research.enrichment.normalize import business_domain, homepage_url, is_shared_host, normalize_domain
+from app.research.enrichment.normalize import (
+    business_domain,
+    homepage_url,
+    is_shared_host,
+    join_url,
+    normalize_domain,
+    parse_json,
+)
 from app.research.enrichment.social_search import SearchBlocked, SearchHit, _fold, web_search
 from app.research.providers.base import (
     BusinessCandidate,
@@ -118,7 +124,7 @@ def business_entities(html: str) -> list[dict]:
     out: list[dict] = []
     for script in HTMLParser(html).css('script[type="application/ld+json"]'):
         try:
-            data = json.loads(script.text() or "")
+            data = parse_json(script.text() or "")
         except ValueError:
             continue
         stack = [data]
@@ -173,7 +179,7 @@ def profile_links(
     """Links from a directory list page to the listed businesses' own pages on the same directory."""
     out: list[str] = []
     for a in HTMLParser(html).css("a[href]"):
-        href = urljoin(page_url, (a.attributes.get("href") or "").strip()).split("#")[0].split("?")[0]
+        href = join_url(page_url, a.attributes.get("href")).split("#")[0].split("?")[0]
         path = urlparse(href).path
         if normalize_domain(href) != site or (profile is None and _LIST_PATH.search(path)):
             continue
@@ -336,7 +342,7 @@ class DirectoryProvider:
         words = category_words(query.industry, list(query.keywords))
         scored: dict[str, tuple[int, str]] = {}
         for a in HTMLParser(page.text).css("a[href]"):
-            url = urljoin(page.url, (a.attributes.get("href") or "").strip()).split("#")[0]
+            url = join_url(page.url, a.attributes.get("href")).split("#")[0]
             if not pattern.search(unquote(urlparse(url).path)):
                 continue
             label = a.text(strip=True)

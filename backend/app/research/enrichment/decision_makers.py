@@ -8,7 +8,6 @@ the paid people finders (people_finders.py). A person is kept only when their na
 to a decision-making role; nothing is guessed or synthesised, and no email address is ever constructed.
 """
 
-import json
 import re
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -19,7 +18,7 @@ from pydantic import BaseModel, Field
 from selectolax.lexbor import LexborHTMLParser as HTMLParser
 
 from app.research.enrichment.contacts import EMAIL_RE, FREE_MAIL, ROLE_PREFIXES, find_phones, social_profile_url
-from app.research.enrichment.normalize import normalize_domain, normalize_email, normalize_phone
+from app.research.enrichment.normalize import normalize_domain, normalize_email, normalize_phone, parse_json
 from app.research.enrichment.social_search import _GENERIC as _GENERIC_WORDS
 from app.research.enrichment.social_search import SearchHit, _fold, _squash, name_tokens, web_search
 
@@ -368,7 +367,7 @@ def from_json_ld(html: str, url: str) -> list[DecisionMaker]:
     out: list[DecisionMaker] = []
     for node in HTMLParser(html).css('script[type="application/ld+json"]'):
         try:
-            data = json.loads(node.text() or "")
+            data = parse_json(node.text() or "")
         except ValueError:
             continue
         stack = [data]

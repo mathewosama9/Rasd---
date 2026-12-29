@@ -57,6 +57,11 @@ def _canonical_header(h: str) -> str | None:
     return None
 
 
+def _cell(value: object) -> str:
+    """Cell text without control characters: PostgreSQL refuses NUL, and one such cell would fail the whole run."""
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(value)).strip()
+
+
 def _read_table(filename: str, content: bytes) -> list[list[str]]:
     name = filename.lower()
     if name.endswith((".xlsx", ".xlsm")):
@@ -64,11 +69,11 @@ def _read_table(filename: str, content: bytes) -> list[list[str]]:
 
         try:
             wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+            cells = wb.worksheets[0].iter_rows(values_only=True)
+            rows = [["" if v is None else _cell(v) for v in row] for row in cells]
+            wb.close()
         except Exception as exc:  # noqa: BLE001 - corrupt/unsupported workbook
             raise ImportError_(f"Could not read the Excel file: {exc}") from exc
-        ws = wb.worksheets[0]
-        rows = [["" if v is None else str(v).strip() for v in row] for row in ws.iter_rows(values_only=True)]
-        wb.close()
         return rows
     if name.endswith((".csv", ".txt")):
         for enc in ("utf-8-sig", "cp1256", "latin-1"):  # cp1256: Arabic Windows exports from Excel
@@ -81,7 +86,11 @@ def _read_table(filename: str, content: bytes) -> list[list[str]]:
             dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t")
         except csv.Error:
             dialect = csv.excel  # sniffing fails on sparse rows; comma is the safe default
-        return [[c.strip() for c in row] for row in csv.reader(io.StringIO(text), dialect)]
+        try:
+            # newline=None: old Mac files end their lines with a bare CR
+            return [[_cell(c) for c in row] for row in csv.reader(io.StringIO(text, newline=None), dialect)]
+        except csv.Error as exc:
+            raise ImportError_(f"Could not read the file: {exc}") from exc
     raise ImportError_("Unsupported file type. Upload .csv or .xlsx")
 
 

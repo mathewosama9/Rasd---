@@ -5,16 +5,15 @@ Nothing is guessed: emails are never synthesised from name patterns, and a publi
 `discovered`, never `verified`, until a verification provider confirms deliverability.
 """
 
-import json
 import re
 from dataclasses import dataclass, field
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import unquote, urlparse
 
 import phonenumbers
 from selectolax.lexbor import LexborHTMLParser as HTMLParser
 
 from app.models.enums import ContactType, VerificationStatus
-from app.research.enrichment.normalize import normalize_domain, normalize_email, normalize_phone
+from app.research.enrichment.normalize import join_url, normalize_domain, normalize_email, normalize_phone, parse_json
 
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,24}")
 PHONE_RE = re.compile(r"(?:\+|00)\d[\d\s\-().]{7,18}\d")
@@ -210,7 +209,10 @@ _SOCIAL_NON_PROFILE = (
 
 def social_profile_url(url: str) -> tuple[str | None, str]:
     """Return (platform, canonical profile URL) for a business profile link, or (None, url) otherwise."""
-    parsed = urlparse(url if "://" in url else f"https://{url}")
+    try:
+        parsed = urlparse(url if "://" in url else f"https://{url}")
+    except ValueError:
+        return None, url
     host = (parsed.hostname or "").lower().removeprefix("www.").removeprefix("m.").removeprefix("web.")
     platform = SOCIAL_HOSTS.get(host)
     path = parsed.path.strip("/")
@@ -275,8 +277,8 @@ def parse_json_ld(html: str) -> list[dict]:
         if not text:
             continue
         try:
-            visit(json.loads(text))
-        except ValueError:
+            visit(parse_json(text))
+        except (ValueError, RecursionError):
             continue  # malformed JSON-LD is common; ignore rather than guess
     return out
 
@@ -334,7 +336,7 @@ def extract_contacts(html: str, page_url: str, country: str | None, site_domain:
                     ContactFinding(ContactType.WHATSAPP, e164, e164, page_url, subtype="business", confidence=0.8)
                 )
         else:
-            abs_url = urljoin(page_url, href)
+            abs_url = join_url(page_url, href)
             platform, canon = social_profile_url(abs_url)
             if platform:
                 result.add(

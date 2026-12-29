@@ -11,6 +11,7 @@ hostname (SNI and certificate) and the Host header is unchanged.
 """
 
 import asyncio
+import codecs
 import ipaddress
 import socket
 import time
@@ -137,12 +138,18 @@ def pinned_transport() -> httpx.AsyncHTTPTransport:
     return transport
 
 
+# Python codecs that no web page uses: slow on large input (punycode), never decode, or rewrite the text.
+_NOT_WEB_CHARSETS = {"idna", "mbcs", "oem", "punycode", "raw_unicode_escape", "undefined", "unicode_escape", "utf_7"}
+
+
 def _decode(raw: bytes, declared: str | None) -> str:
-    """With the charset the site declares, or UTF-8 when it is missing or not a text charset ("utf8mb4", "none")."""
+    """With the charset the site declares, or UTF-8 when it is missing or not a web charset ("utf8mb4", "none")."""
     try:
-        return raw.decode(declared or "utf-8", errors="replace")
-    except LookupError:
-        return raw.decode("utf-8", errors="replace")
+        if declared and codecs.lookup(declared).name.replace("-", "_") not in _NOT_WEB_CHARSETS:
+            return raw.decode(declared, errors="replace")
+    except (LookupError, ValueError):  # ValueError: a name with a NUL, or UnicodeError from an odd codec
+        pass
+    return raw.decode("utf-8", errors="replace")
 
 
 @dataclass
