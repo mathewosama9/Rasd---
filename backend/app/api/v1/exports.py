@@ -38,7 +38,10 @@ async def export_leads(
     ids: str | None = Query(None, description="Comma-separated lead ids"),
 ) -> Response:
     if ids:
-        f.ids = [uuid.UUID(i) for i in ids.split(",") if i]
+        try:
+            f.ids = [uuid.UUID(i) for i in ids.split(",") if i]
+        except ValueError as exc:
+            raise AppError("Invalid lead ids", code="validation_error", status_code=422) from exc
     rows = await export_rows(db, p.workspace_id, f)
     await audit(
         db,

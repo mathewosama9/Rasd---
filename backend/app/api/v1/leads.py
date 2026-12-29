@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import delete, select
 
 from app.api.deps import DB, CurrentPrincipal, audit, require_role
-from app.core.errors import Conflict, NotFound
+from app.core.errors import AppError, Conflict, NotFound
 from app.models import (
     Business,
     BusinessContact,
@@ -226,7 +226,10 @@ async def bulk_action(body: BulkAction, p: CurrentPrincipal, db: DB) -> Message:
     )
     before = {b.id: b.crm_status for b in rows}
     if body.action == "set_status":
-        status = CrmStatus(body.value or "")
+        try:
+            status = CrmStatus(body.value or "")
+        except ValueError as exc:
+            raise AppError("Unknown status", code="validation_error", status_code=422) from exc
         for b in rows:
             if (
                 b.crm_status == CrmStatus.DO_NOT_CONTACT
