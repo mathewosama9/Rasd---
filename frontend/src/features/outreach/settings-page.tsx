@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Plus, Sparkles, Trash2 } from "lucide-react";
+import { ArrowRight, BookOpen, Plus, Sparkles, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
@@ -19,27 +19,33 @@ import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type { LeadRow, OutreachTemplate, WritingStyle } from "@/types/api";
 
+import { GuideTab, type TemplatePreset } from "./guide";
 import { hubError, OUTREACH, useTemplates, useWritingStyle } from "./hooks";
 
-const TABS = ["mailbox", "style", "templates"] as const;
+const TABS = ["mailbox", "style", "templates", "guide"] as const;
 type Tab = (typeof TABS)[number];
-const VARIABLES = ["company_name", "decision_maker_name", "decision_maker_role", "city", "service", "sender_name", "website"] as const;
+export const VARIABLES = ["company_name", "decision_maker_name", "decision_maker_role", "city", "service", "sender_name", "website"] as const;
 
 function useIsAdmin() {
   const { data: me } = useMe();
   return me?.role === "admin" || me?.role === "owner";
 }
 
+function GuideLink({ onOpen }: { onOpen: () => void }) {
+  const { t } = useI18n();
+  return <Button size="sm" variant="ghost" onClick={onOpen}><BookOpen /> {t.outreachHub.guide.open}</Button>;
+}
+
 // ---------------------------------------------------------------- writing style
 
-function StyleTab() {
+function StyleTab({ onGuide }: { onGuide: () => void }) {
   const q = useWritingStyle();
   if (q.isLoading) return <LoadingState rows={4} />;
   if (q.error || !q.data) return <ErrorState error={q.error} onRetry={() => q.refetch()} />;
-  return <StyleForm key={JSON.stringify(q.data)} data={q.data} />;
+  return <StyleForm key={JSON.stringify(q.data)} data={q.data} onGuide={onGuide} />;
 }
 
-function StyleForm({ data }: { data: WritingStyle }) {
+function StyleForm({ data, onGuide }: { data: WritingStyle; onGuide: () => void }) {
   const { t, label } = useI18n();
   const s = t.outreachHub.style;
   const qc = useQueryClient();
@@ -71,9 +77,12 @@ function StyleForm({ data }: { data: WritingStyle }) {
   return (
     <div className="space-y-4">
       <Card>
-        <CardHeader>
-          <CardTitle>{s.title}</CardTitle>
-          <p className="text-xs text-muted-foreground">{s.hint}</p>
+        <CardHeader className="flex-row flex-wrap items-start justify-between gap-2">
+          <div>
+            <CardTitle>{s.title}</CardTitle>
+            <p className="text-xs text-muted-foreground">{s.hint}</p>
+          </div>
+          <GuideLink onOpen={onGuide} />
         </CardHeader>
         <CardContent className="space-y-4">
           <Field label={s.instructions} htmlFor="st_ins">
@@ -201,12 +210,14 @@ function PreviewCard() {
 
 // ---------------------------------------------------------------- templates
 
-function TemplateEditor({ initial, onDone }: { initial?: OutreachTemplate; onDone: () => void }) {
+/** `initial` is a saved template being changed; `preset` is starting text for a new one. */
+function TemplateEditor({ initial, preset, onDone }: { initial?: OutreachTemplate; preset?: TemplatePreset | null; onDone: () => void }) {
   const { t } = useI18n();
   const tp = t.outreachHub.templates;
   const qc = useQueryClient();
   const [f, setF] = useState({
-    name: initial?.name ?? "", mode: initial?.mode ?? "guided", subject: initial?.subject ?? "", body: initial?.body ?? "",
+    name: initial?.name ?? preset?.name ?? "", mode: initial?.mode ?? "guided",
+    subject: initial?.subject ?? preset?.subject ?? "", body: initial?.body ?? preset?.body ?? "",
   });
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const insert = (v: string) => {
@@ -259,14 +270,14 @@ function TemplateEditor({ initial, onDone }: { initial?: OutreachTemplate; onDon
   );
 }
 
-function TemplatesTab() {
+function TemplatesTab({ preset, onPresetDone, onGuide }: { preset: TemplatePreset | null; onPresetDone: () => void; onGuide: () => void }) {
   const { t } = useI18n();
   const tp = t.outreachHub.templates;
   const qc = useQueryClient();
   const confirm = useConfirm();
   const canEdit = useIsAdmin();
   const q = useTemplates();
-  const [editing, setEditing] = useState<string | "new" | null>(null);
+  const [editing, setEditing] = useState<string | "new" | null>(preset ? "new" : null);
   const remove = useMutation({
     mutationFn: (id: string) => api(`/outreach/templates/${id}`, { method: "DELETE" }),
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ["outreach-templates"] }); void qc.invalidateQueries({ queryKey: ["writing-style"] }); },
@@ -277,15 +288,18 @@ function TemplatesTab() {
   const rows = q.data ?? [];
   return (
     <Card>
-      <CardHeader className="flex-row items-start justify-between gap-2">
+      <CardHeader className="flex-row flex-wrap items-start justify-between gap-2">
         <div>
           <CardTitle>{tp.title}</CardTitle>
           <p className="text-xs text-muted-foreground">{tp.hint}</p>
         </div>
-        {canEdit && editing === null ? <Button size="sm" onClick={() => setEditing("new")}><Plus /> {tp.add}</Button> : null}
+        <div className="flex flex-wrap gap-2">
+          <GuideLink onOpen={onGuide} />
+          {canEdit && editing === null ? <Button size="sm" onClick={() => setEditing("new")}><Plus /> {tp.add}</Button> : null}
+        </div>
       </CardHeader>
       <CardContent className="space-y-3">
-        {editing === "new" ? <TemplateEditor onDone={() => setEditing(null)} /> : null}
+        {editing === "new" ? <TemplateEditor preset={preset} onDone={() => { setEditing(null); onPresetDone(); }} /> : null}
         {rows.length === 0 && editing === null ? <p className="text-sm text-muted-foreground">{tp.empty}</p> : null}
         {rows.map((row) =>
           editing === row.id ? (
@@ -320,6 +334,8 @@ export function OutreachSettingsPage() {
   const h = t.outreachHub;
   const isAdmin = useIsAdmin();
   const [tab, setTab] = useUrlParam<Tab>("tab", TABS, "mailbox");
+  const [preset, setPreset] = useState<TemplatePreset | null>(null);
+  const openGuide = () => setTab("guide");
   return (
     <div>
       <PageHeader
@@ -332,8 +348,9 @@ export function OutreachSettingsPage() {
           {TABS.map((k) => <TabsTrigger key={k} value={k} className={cn()}>{h.settings[k]}</TabsTrigger>)}
         </TabsList>
         <TabsContent value="mailbox"><MailboxTab canEdit={isAdmin} /></TabsContent>
-        <TabsContent value="style"><StyleTab /></TabsContent>
-        <TabsContent value="templates"><TemplatesTab /></TabsContent>
+        <TabsContent value="style"><StyleTab onGuide={openGuide} /></TabsContent>
+        <TabsContent value="templates"><TemplatesTab preset={preset} onPresetDone={() => setPreset(null)} onGuide={openGuide} /></TabsContent>
+        <TabsContent value="guide"><GuideTab canEdit={isAdmin} onUse={(p) => { setPreset(p); setTab("templates"); }} /></TabsContent>
       </Tabs>
     </div>
   );

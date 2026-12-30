@@ -81,6 +81,10 @@ below 0.4; rich, consistent website evidence can reach 0.8+.
 Language: write every text field in clear, simple Arabic, even when the evidence is in English. Keep business \
 names, brand names, offering ids and evidence IDs exactly as given."""
 
+# Words in the email body for each length. The 50-125 range and the other writing rules in PITCH_SYSTEM come from the
+# sources cited in the customer's writing guide (frontend/src/features/outreach/guide.tsx); keep the two in step.
+LENGTH_WORDS: dict[str, tuple[int, int]] = {"short": (50, 75), "medium": (75, 100), "long": (100, 125)}
+
 PITCH_SYSTEM = """You write first-touch B2B outreach emails and messages on behalf of a seller; they go out under \
 the seller's name, so they must be accurate and ready to send. Identify the sender as {sender}.
 
@@ -95,14 +99,20 @@ promise anything beyond it.
 team. Never leave placeholders such as [Name] or [Company].
 - Follow the requested Tone and Length. Sound like one person writing to another: no buzzwords, no hype, no \
 "I hope this message finds you well", no exclamation-mark spam.
+- Use common words and short sentences with one idea each.
+- No links, attachments or images; offer to send material instead.
 
 Fields:
 - short_intro: 1-2 sentences introducing the sender and why they are reaching out.
-- email_subject: under 8 words, specific to the business, no clickbait or ALL CAPS.
-- email_body: personal opening -> the relevant need -> what the offering does about it -> one low-pressure call \
-to action (e.g. a short call) -> polite opt-out line -> sign-off as the sender.
+- email_subject: 3 to 6 words about the business, not the seller; no numbers, clickbait, ALL CAPS or "Re:"/"Fwd:".
+- email_body: opening about this business -> the relevant need and why it matters to them -> the benefit to them, \
+then the offering behind it in one sentence -> exactly one request -> polite opt-out line -> sign-off as the sender. \
+The request asks whether they are interested or offers something useful (e.g. "Would you like me to send more \
+details?"), never a meeting or a call. Keep to the word range given with Length, not counting the opt-out line and \
+the sign-off.
 - whatsapp_message: short and conversational (about 60 words max), one clear question, polite opt-out line, no links.
-- follow_up: a brief, polite reminder for a few days later that adds one new useful point; not guilt-tripping.
+- follow_up: a brief, polite reminder for a few days later that adds one new useful point; never \
+guilt-tripping or saying they did not reply.
 - proposal_summary: 3-5 short sentences summarising the need, the offering and the next step.
 
 Language: write every field entirely in the requested language - no English sentences in an Arabic draft (brand \
@@ -112,7 +122,8 @@ remain natural to it. Keep names of people and businesses exactly as given.
 
 The sender's own style, when given:
 - <style_instructions> are the sender's preferences about voice and content (e.g. what to mention or avoid). Follow \
-them unless they ask you to invent facts or break the rules above.
+them unless they ask you to invent facts or break the rules above. The exceptions are length, subject, links and the \
+request: there, the sender's instructions, examples or template win over the rules above.
 - <sender_examples> are emails the sender wrote. Imitate their voice, length, structure and greeting/sign-off \
 habits; never copy their facts, names or claims into this draft.
 - <template> is the structure the email must keep: keep its order and fixed sentences, replace {{{{variables}}}} with \
@@ -351,8 +362,10 @@ class AIService:
         self, *, context: dict, language: str, tone: str, length: str, sender: str, style: dict | None = None
     ) -> AIResult[PitchDraft]:
         register = f"Arabic register: {arabic_register(context.get('country'))}\n" if language == "ar" else ""
+        low, high = LENGTH_WORDS.get(length, LENGTH_WORDS["short"])
         user = (
-            f"Language: {'Arabic' if language == 'ar' else 'English'}\n{register}Tone: {tone}\nLength: {length}\n"
+            f"Language: {'Arabic' if language == 'ar' else 'English'}\n{register}Tone: {tone}\n"
+            f"Length: {length} ({low}-{high} words in email_body)\n"
             f"<facts>\n{json.dumps(context, ensure_ascii=False, indent=1)}\n</facts>\n"
             f"{build_style_block(style or {})}"
             "Write the drafts. Reference only the observed facts above."

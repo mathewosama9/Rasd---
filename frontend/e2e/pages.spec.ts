@@ -15,7 +15,7 @@ const ADMIN = [
 ];
 const APP = [
   "/app", "/app/campaigns", "/app/campaigns/new", "/app/campaigns/:campaign", "/app/leads", "/app/leads/:lead",
-  "/app/outreach", ...["mailbox", "style", "templates"].map((t) => `/app/outreach/settings?tab=${t}`),
+  "/app/outreach", ...["mailbox", "style", "templates", "guide"].map((t) => `/app/outreach/settings?tab=${t}`),
   "/app/billing", "/app/notifications", "/app/suppression", "/app/welcome",
   ...SETTINGS.map((t) => `/app/settings?tab=${t}`),
   ...ADMIN.map((t) => `/app/admin?tab=${t}`),

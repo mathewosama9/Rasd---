@@ -247,7 +247,7 @@ def template_pitch(context: dict, language: str) -> dict[str, str]:
             "email_subject": f"فكرة بخصوص {service} لـ {name}",
             "email_body": (
                 f"أهلاً بفريق {name}،\n\n{obs_line}\nإحنا بنساعد شركات شبهكم في {service} "
-                "بطريقة تمشي مع شغلكم الحالي. ممكن نتكلم 15 دقيقة نفهم احتياجاتكم؟\n\nمع خالص التحية\n\n"
+                "بطريقة تمشي مع شغلكم الحالي. تحبوا نبعت لكم تفاصيل أكتر؟\n\nمع خالص التحية\n\n"
                 'لو حضرتك مش حابب توصلك رسايل مننا، رد بكلمة "إلغاء".'
             ),
             "whatsapp_message": (
@@ -263,8 +263,8 @@ def template_pitch(context: dict, language: str) -> dict[str, str]:
             "email_subject": f"فكرة بخصوص {service} لـ {name}",
             "email_body": (
                 f"السلام عليكم فريق {name}،\n\n{obs_line}\nنحن نساعد شركات مشابهة في {service} "
-                "بطريقة تناسب طريقة عملكم الحالية. هل يناسبكم اتصال قصير لمدة 15 دقيقة لنتعرف على "
-                'احتياجاتكم؟\n\nمع التحية\n\nإذا كنتم لا ترغبون في تلقي رسائل منا، يرجى الرد بكلمة "إلغاء".'
+                "بطريقة تناسب طريقة عملكم الحالية. هل يهمكم أن نرسل إليكم مزيدًا من التفاصيل؟"
+                '\n\nمع التحية\n\nإذا كنتم لا ترغبون في تلقي رسائل منا، يرجى الرد بكلمة "إلغاء".'
             ),
             "whatsapp_message": (
                 f"مرحباً فريق {name} 👋 {obs_line} نقدم خدمة {service}. هل يناسبكم نتحدث باختصار؟ (للإلغاء أرسل: إلغاء)"
@@ -278,7 +278,7 @@ def template_pitch(context: dict, language: str) -> dict[str, str]:
         "email_subject": f"An idea on {service} for {name}",
         "email_body": (
             f"Hi {name} team,\n\n{obs_line}\nWe help similar businesses with {service}, adapted to "
-            "how they already work. Would a short 15-minute call be useful to see if it fits?\n\n"
+            "how they already work. Would you like us to send you more details?\n\n"
             'Best regards\n\nIf you\'d prefer not to hear from us, just reply "unsubscribe".'
         ),
         "whatsapp_message": (
