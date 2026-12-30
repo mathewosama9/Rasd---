@@ -6,6 +6,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
+import { CodexLogo } from "@/components/brand/codex-logo";
 import { Lockup } from "@/components/brand/logo";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
@@ -121,13 +122,7 @@ function SiteHeader() {
           {cta}
         </div>
         <ThemeToggle className="ms-auto md:hidden" />
-        <button
-          type="button"
-          className="rounded-md p-2 md:hidden"
-          onClick={() => setOpen(!open)}
-          aria-expanded={open}
-          aria-label={s.menu}
-        >
+        <button type="button" className="rounded-md p-2 md:hidden" onClick={() => setOpen(!open)} aria-expanded={open} aria-label={s.menu}>
           {open ? <X className="size-5" /> : <Menu className="size-5" />}
         </button>
       </div>
@@ -223,9 +218,19 @@ function SiteFooter() {
         </div>
       </div>
       <div className="border-t border-white/10">
-        <div className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-6 text-xs sm:flex-row sm:items-center sm:justify-between md:px-6">
+        <div className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-6 text-xs sm:grid sm:grid-cols-[1fr_auto_1fr] sm:items-center md:px-6">
           <p>{f.rights.replace("{year}", year ? String(year) : "").replace("  ", " ")}</p>
-          <div className="flex items-center gap-3">
+          <a
+            href="https://codexai.systems/en"
+            target="_blank"
+            rel="noopener"
+            dir="ltr"
+            aria-label="Powered by CODEX"
+            className="inline-flex w-fit items-center gap-3 text-sm text-mist-300 transition-colors hover:text-paper"
+          >
+            Powered By: <CodexLogo className="h-[1.125rem] w-auto text-paper" />
+          </a>
+          <div className="flex items-center gap-3 sm:justify-self-end">
             {/* eslint-disable-next-line @next/next/no-img-element -- small static badge; no resizing needed */}
             <img
               src="/brand/ksa-ministry-of-commerce.png"
