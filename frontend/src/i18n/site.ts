@@ -72,6 +72,14 @@ export const siteEn = {
     summary:
       "A story in six scenes: a city full of businesses, Rasd keeps the ones that match what you sell, then the ones you can contact, shows why one of them needs you, finds the decision-maker and writes the first message.",
   },
+  region: {
+    title: "And wherever your clients are, Rasd reaches them.",
+    count: "Arab countries Rasd searches",
+    countries: {
+      MA: "Morocco", DZ: "Algeria", TN: "Tunisia", LY: "Libya", EG: "Egypt", SD: "Sudan", PS: "Palestine", LB: "Lebanon",
+      JO: "Jordan", SA: "Saudi Arabia", IQ: "Iraq", KW: "Kuwait", BH: "Bahrain", QA: "Qatar", AE: "UAE", OM: "Oman",
+    },
+  },
   home: {
     metaTitle: "Rasd: find clients who need your service, ready to contact",
     metaDescription:
@@ -665,6 +673,14 @@ export const siteAr: typeof siteEn = {
     },
     summary:
       "قصة من ستة مشاهد: مدينة مليئة بالشركات، يُبقي رصد منها ما يناسب ما تبيعه، ثم من تستطيع التواصل معه، ويوضح لماذا تحتاجك إحداها، ويجد صاحب القرار ويكتب الرسالة الأولى.",
+  },
+  region: {
+    title: "وأينما كان عملاؤك، رصد يصل إليهم.",
+    count: "دولة عربية يبحث فيها رصد",
+    countries: {
+      MA: "المغرب", DZ: "الجزائر", TN: "تونس", LY: "ليبيا", EG: "مصر", SD: "السودان", PS: "فلسطين", LB: "لبنان",
+      JO: "الأردن", SA: "السعودية", IQ: "العراق", KW: "الكويت", BH: "البحرين", QA: "قطر", AE: "الإمارات", OM: "عُمان",
+    },
   },
   home: {
     metaTitle: "رصد: اعثر على عملاء يحتاجون خدمتك، جاهزين للتواصل",

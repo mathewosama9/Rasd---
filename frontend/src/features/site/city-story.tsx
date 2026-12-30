@@ -1,10 +1,9 @@
 "use client";
 
 import gsap from "gsap";
-import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { ArrowDown, Check, MessageCircle, UserRound } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
 
 import SplitText from "@/components/react-bits/split-text";
 import { Button } from "@/components/ui/button";
@@ -14,9 +13,8 @@ import { cn } from "@/lib/utils";
 import { buildCity, drawCity, FOUND, initialState, READY, type View } from "./city-map";
 import { ScoreBadge } from "./mockups";
 import { Eyebrow, ForwardArrow, TrialNote } from "./parts";
+import { scrollStory, STAGE, useStory } from "./story";
 
-/** Same condition as the `cinema` variant in globals.css. */
-const CINEMA = "(prefers-reduced-motion: no-preference) and (min-height: 620px)";
 /** Where each reason floats around the building on wide screens, for text on the left (mirrored in Arabic). */
 const PINS = [
   { x: -120, y: -180 },
@@ -64,7 +62,7 @@ function play(root: HTMLElement) {
 
   const tl = gsap.timeline({
     defaults: { ease: "power1.inOut" },
-    scrollTrigger: { trigger: root, start: () => `top ${headerHeight()}`, end: "bottom bottom", scrub: 0.7 },
+    scrollTrigger: scrollStory(root),
   });
   scenes.forEach((el, i) => {
     if (i > 0) tl.fromTo(el, { autoAlpha: 0, y: 36 }, { autoAlpha: 1, y: 0, duration: 0.22, ease: "power2.out" }, i);
@@ -124,8 +122,6 @@ function play(root: HTMLElement) {
   };
 }
 
-const headerHeight = () => document.querySelector("header")?.offsetHeight ?? 0;
-
 /** One scene: an ordinary block, or a layer over the map when the story plays. */
 function Scene({ children, first = false, className }: { children: React.ReactNode; first?: boolean; className?: string }) {
   return (
@@ -139,7 +135,12 @@ function Scene({ children, first = false, className }: { children: React.ReactNo
 
 const TITLE = "text-3xl font-bold leading-[1.35] text-balance ltr:leading-[1.15] md:text-5xl md:leading-[1.35]";
 
-function Count({ value, label, ember, ...rest }: { value: number; label: string; ember?: boolean } & React.HTMLAttributes<HTMLSpanElement>) {
+function Count({
+  value,
+  label,
+  ember,
+  ...rest
+}: { value: number; label: string; ember?: boolean } & React.HTMLAttributes<HTMLSpanElement>) {
   return (
     <p className="mt-6 flex items-end gap-4">
       <span {...rest} className={cn("font-display text-7xl font-bold leading-none tabular-nums md:text-8xl", ember && "text-signal-400")}>
@@ -162,20 +163,13 @@ export function CityStory() {
   const m = t.site.mockup;
   const root = useRef<HTMLElement>(null);
 
-  useEffect(() => {
-    const el = root.current;
-    if (!el || typeof window.matchMedia !== "function") return;
-    gsap.registerPlugin(ScrollTrigger);
-    const mm = gsap.matchMedia(el);
-    mm.add(CINEMA, () => play(el));
-    return () => mm.revert();
-  }, []);
+  useStory(root, play);
 
   return (
     <>
       <section ref={root} className="relative bg-ink-950 text-paper cinema:h-[720svh]">
         <p className="sr-only">{c.summary}</p>
-        <div className="relative cinema:sticky cinema:top-[4.5rem] cinema:h-[calc(100svh-4.5rem)] cinema:overflow-hidden cinema:md:top-20 cinema:md:h-[calc(100svh-5rem)]">
+        <div className={STAGE}>
           <canvas aria-hidden className="absolute inset-0 hidden size-full cinema:block" />
           <div
             aria-hidden
@@ -185,7 +179,16 @@ export function CityStory() {
           <Scene first>
             <Eyebrow onDark>{h.eyebrow}</Eyebrow>
             <h1 className="mt-6 text-[2.1rem] font-bold leading-[1.4] text-balance ltr:leading-[1.15] md:text-[min(3.4rem,7.2svh)] md:leading-[1.35]">
-              <SplitText tag="span" text={h.title} effect="blur" trigger="load" delay={70} duration={0.8} textAlign="start" className="!block" />{" "}
+              <SplitText
+                tag="span"
+                text={h.title}
+                effect="blur"
+                trigger="load"
+                delay={70}
+                duration={0.8}
+                textAlign="start"
+                className="!block"
+              />{" "}
               <SplitText
                 tag="span"
                 text={h.titleHighlight}

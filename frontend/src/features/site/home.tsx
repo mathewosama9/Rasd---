@@ -34,6 +34,7 @@ import { LivePreview } from "./live-preview";
 import { DecisionMakerMockup, LeadsTableMockup, MessageMockup, ScoreBadge, WhyCardMockup } from "./mockups";
 import { Ping, RadarBackdrop, Reveal } from "./motion";
 import { BeforeAfter, CtaBand, Eyebrow, Faq, ForwardArrow, Heading, Section, TrialNote } from "./parts";
+import { RegionMap } from "./region-map";
 import { Testimonials } from "./testimonials";
 import { UseCaseTabs } from "./use-cases";
 
@@ -422,6 +423,7 @@ export function HomePage() {
       <BeforeAfterSection />
       <Features />
       <UseCasesTeaser />
+      <RegionMap />
       <Testimonials />
       <PricingTeaser />
       <Faq title={h.faqTitle} items={h.faqs} />
