@@ -19,8 +19,9 @@ import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type { LeadRow, OutreachTemplate, WritingStyle } from "@/types/api";
 
-import { GuideTab, type TemplatePreset } from "./guide";
+import { GuideTab } from "./guide";
 import { hubError, OUTREACH, useTemplates, useWritingStyle } from "./hooks";
+import { ReadyTemplates, RecommendedStyle, type TemplatePreset } from "./presets";
 
 const TABS = ["mailbox", "style", "templates", "guide"] as const;
 type Tab = (typeof TABS)[number];
@@ -51,6 +52,7 @@ function StyleForm({ data, onGuide }: { data: WritingStyle; onGuide: () => void 
   const qc = useQueryClient();
   const canEdit = useIsAdmin();
   const templates = useTemplates();
+  const confirm = useConfirm();
   const [f, setF] = useState({
     instructions: data.instructions, signature: data.signature, tone: data.tone, length: data.length,
     default_template_id: data.default_template_id ?? "",
@@ -60,6 +62,12 @@ function StyleForm({ data, onGuide }: { data: WritingStyle; onGuide: () => void 
   const setSample = (i: number, k: "subject" | "body", v: string) =>
     setF((x) => ({ ...x, samples: x.samples.map((smp, j) => (j === i ? { ...smp, [k]: v } : smp)) }));
   const done = (saved: WritingStyle) => { qc.setQueryData(["writing-style"], saved); void qc.invalidateQueries({ queryKey: ["dashboard"] }); };
+  const applyRecommended = async (instructions: string) => {
+    const mine = f.instructions.trim();
+    if (mine && mine !== instructions && !(await confirm(t.outreachHub.guide.style.replaceConfirm))) return;
+    setF((x) => ({ ...x, instructions, length: "short" }));
+    toast.success(t.outreachHub.guide.style.filled);
+  };
   const save = useMutation({
     mutationFn: () => api<WritingStyle>("/outreach/style", {
       method: "PUT",
@@ -76,6 +84,7 @@ function StyleForm({ data, onGuide }: { data: WritingStyle; onGuide: () => void 
 
   return (
     <div className="space-y-4">
+      {canEdit ? <RecommendedStyle onUse={applyRecommended} /> : null}
       <Card>
         <CardHeader className="flex-row flex-wrap items-start justify-between gap-2">
           <div>
@@ -270,7 +279,7 @@ function TemplateEditor({ initial, preset, onDone }: { initial?: OutreachTemplat
   );
 }
 
-function TemplatesTab({ preset, onPresetDone, onGuide }: { preset: TemplatePreset | null; onPresetDone: () => void; onGuide: () => void }) {
+function TemplatesTab({ preset, setPreset, onGuide }: { preset: TemplatePreset | null; setPreset: (p: TemplatePreset | null) => void; onGuide: () => void }) {
   const { t } = useI18n();
   const tp = t.outreachHub.templates;
   const qc = useQueryClient();
@@ -283,47 +292,81 @@ function TemplatesTab({ preset, onPresetDone, onGuide }: { preset: TemplatePrese
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ["outreach-templates"] }); void qc.invalidateQueries({ queryKey: ["writing-style"] }); },
     onError: (e) => toast.error(hubError(t, e)),
   });
+  const ready = t.outreachHub.guide.templates;
+  const names = new Set((q.data ?? []).map((x) => x.name));
+  const missing = ready.items.filter((x) => !names.has(x.name));
+  const addAll = useMutation({
+    mutationFn: async () => {
+      for (const { name, subject, body } of missing) {
+        await api<OutreachTemplate>("/outreach/templates", { method: "POST", body: { name, mode: "guided", subject, body } });
+      }
+    },
+    onSuccess: () => toast.success(ready.added),
+    onError: (e) => toast.error(hubError(t, e)),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["outreach-templates"] }),
+  });
+  const close = () => { setEditing(null); setPreset(null); };
   if (q.isLoading) return <LoadingState rows={3} />;
   if (q.error) return <ErrorState error={q.error} onRetry={() => q.refetch()} />;
   const rows = q.data ?? [];
   return (
-    <Card>
-      <CardHeader className="flex-row flex-wrap items-start justify-between gap-2">
-        <div>
-          <CardTitle>{tp.title}</CardTitle>
-          <p className="text-xs text-muted-foreground">{tp.hint}</p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <GuideLink onOpen={onGuide} />
-          {canEdit && editing === null ? <Button size="sm" onClick={() => setEditing("new")}><Plus /> {tp.add}</Button> : null}
-        </div>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        {editing === "new" ? <TemplateEditor preset={preset} onDone={() => { setEditing(null); onPresetDone(); }} /> : null}
-        {rows.length === 0 && editing === null ? <p className="text-sm text-muted-foreground">{tp.empty}</p> : null}
-        {rows.map((row) =>
-          editing === row.id ? (
-            <TemplateEditor key={row.id} initial={row} onDone={() => setEditing(null)} />
-          ) : (
-            <div key={row.id} className="flex flex-wrap items-start justify-between gap-2 rounded-md border p-3">
-              <div className="min-w-0">
-                <p className="font-medium">{row.name} <span className="text-xs text-muted-foreground">· {row.mode === "fixed" ? tp.fixed : tp.guided}</span></p>
-                <p className="truncate text-xs text-muted-foreground" dir="auto">{row.subject}</p>
-              </div>
-              {canEdit ? (
-                <div className="flex gap-1">
-                  <Button size="sm" variant="outline" onClick={() => setEditing(row.id)}>{t.outreachHub.templates.editAction}</Button>
-                  <Button size="sm" variant="ghost" disabled={remove.isPending}
-                          onClick={async () => { if (await confirm(tp.deleteConfirm.replace("{name}", row.name))) remove.mutate(row.id); }}>
-                    <Trash2 />
-                  </Button>
+    <div className="space-y-4">
+      <Card>
+        <CardHeader className="flex-row flex-wrap items-start justify-between gap-2">
+          <div>
+            <CardTitle>{tp.title}</CardTitle>
+            <p className="text-xs text-muted-foreground">{tp.hint}</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <GuideLink onOpen={onGuide} />
+            {canEdit && editing === null ? <Button size="sm" onClick={() => setEditing("new")}><Plus /> {tp.add}</Button> : null}
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {editing === "new" ? <TemplateEditor preset={preset} onDone={close} /> : null}
+          {rows.length === 0 && editing === null ? <p className="text-sm text-muted-foreground">{tp.empty}</p> : null}
+          {rows.map((row) =>
+            editing === row.id ? (
+              <TemplateEditor key={row.id} initial={row} onDone={() => setEditing(null)} />
+            ) : (
+              <div key={row.id} className="flex flex-wrap items-start justify-between gap-2 rounded-md border p-3">
+                <div className="min-w-0">
+                  <p className="font-medium">{row.name} <span className="text-xs text-muted-foreground">· {row.mode === "fixed" ? tp.fixed : tp.guided}</span></p>
+                  <p className="truncate text-xs text-muted-foreground" dir="auto">{row.subject}</p>
                 </div>
-              ) : null}
+                {canEdit ? (
+                  <div className="flex gap-1">
+                    <Button size="sm" variant="outline" onClick={() => setEditing(row.id)}>{t.outreachHub.templates.editAction}</Button>
+                    <Button size="sm" variant="ghost" disabled={remove.isPending}
+                            onClick={async () => { if (await confirm(tp.deleteConfirm.replace("{name}", row.name))) remove.mutate(row.id); }}>
+                      <Trash2 />
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            ),
+          )}
+        </CardContent>
+      </Card>
+      {editing === null && missing.length ? (
+        <Card>
+          <CardHeader className="flex-row flex-wrap items-start justify-between gap-2">
+            <div>
+              <CardTitle>{ready.title}</CardTitle>
+              <p className="text-xs text-muted-foreground">{ready.hint}</p>
             </div>
-          ),
-        )}
-      </CardContent>
-    </Card>
+            {canEdit ? (
+              <Button size="sm" disabled={addAll.isPending} onClick={() => addAll.mutate()}>
+                {addAll.isPending ? <Spinner /> : <Plus />} {ready.addAll.replace("{n}", String(missing.length))}
+              </Button>
+            ) : null}
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <ReadyTemplates canEdit={canEdit} skip={names} onUse={(x) => { setPreset(x); setEditing("new"); }} />
+          </CardContent>
+        </Card>
+      ) : null}
+    </div>
   );
 }
 
@@ -349,7 +392,7 @@ export function OutreachSettingsPage() {
         </TabsList>
         <TabsContent value="mailbox"><MailboxTab canEdit={isAdmin} /></TabsContent>
         <TabsContent value="style"><StyleTab onGuide={openGuide} /></TabsContent>
-        <TabsContent value="templates"><TemplatesTab preset={preset} onPresetDone={() => setPreset(null)} onGuide={openGuide} /></TabsContent>
+        <TabsContent value="templates"><TemplatesTab preset={preset} setPreset={setPreset} onGuide={openGuide} /></TabsContent>
         <TabsContent value="guide"><GuideTab canEdit={isAdmin} onUse={(p) => { setPreset(p); setTab("templates"); }} /></TabsContent>
       </Tabs>
     </div>

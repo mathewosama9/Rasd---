@@ -4,20 +4,24 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ConfirmProvider } from "@/components/ui/confirm";
-import { RULE_SOURCES, SOURCES } from "@/features/outreach/guide";
 import { OutreachSettingsPage, VARIABLES } from "@/features/outreach/settings-page";
+import { RULE_SOURCES, SOURCES, STYLE_SOURCES, TEMPLATE_SOURCES } from "@/features/outreach/sources";
 import { dictionaries } from "@/i18n/dictionaries";
 import { I18nProvider } from "@/i18n/provider";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-function open(role: string) {
-  window.history.replaceState(null, "", "/app/outreach/settings?tab=guide");
+const STYLE = { instructions: "", signature: "", samples: [], examples: [], tone: "friendly", length: "long", default_template_id: null, configured: false };
+
+function open(role: string, tab = "guide", { instructions = "", saved = [] as unknown[] } = {}) {
+  window.history.replaceState(null, "", `/app/outreach/settings?tab=${tab}`);
   const spy = vi.spyOn(global, "fetch").mockImplementation(async (url, init) => {
     if (String(url).endsWith("/auth/me")) return json({ user: { email: "me@shop.example" }, role });
     if ((init as RequestInit | undefined)?.method === "POST") return json({ id: "T1" }, 201);
-    return json([]);
+    if (String(url).endsWith("/outreach/style")) return json({ ...STYLE, instructions });
+    if (String(url).endsWith("/outreach/templates")) return json(saved);
+    return json({ items: [], total: 0, page: 1, page_size: 20 });
   });
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
@@ -54,6 +58,23 @@ describe.each(["en", "ar"] as const)("the writing guide's content (%s)", (locale
     expect(words(g.example.afterSubject)).toBeGreaterThanOrEqual(3);
     expect(words(g.example.afterSubject)).toBeLessThanOrEqual(6);
     expect(g.example.afterBody.match(/[?؟]/g)).toHaveLength(1);
+  });
+
+  it("has ready-made templates that follow its rules", () => {
+    expect(TEMPLATE_SOURCES).toHaveLength(g.templates.items.length);
+    for (const item of g.templates.items) {
+      expect(words(item.body), item.name).toBeGreaterThanOrEqual(50);
+      expect(words(item.body), item.name).toBeLessThanOrEqual(75);
+      expect(words(item.subject), item.name).toBeGreaterThanOrEqual(3);
+      expect(words(item.subject), item.name).toBeLessThanOrEqual(6);
+      expect(item.body.match(/[?؟]/g), item.name).toHaveLength(1);
+      expect(`${item.subject} ${item.body}`).not.toMatch(/http|www\.|\d/);
+    }
+  });
+
+  it("gives every line of the ready-made style a source, and fits the instructions field", () => {
+    expect(STYLE_SOURCES).toHaveLength(g.style.lines.length);
+    expect(g.style.lines.join("\n").length).toBeLessThanOrEqual(2000);
   });
 
   it("uses only variables that Rasd fills in", () => {
@@ -100,5 +121,41 @@ describe("the writing guide tab", () => {
     await userEvent.click(await screen.findByRole("tab", { name: "Templates" }));
     await userEvent.click(await screen.findByRole("button", { name: "Read the writing guide" }));
     expect(await screen.findByText(dictionaries.en.outreachHub.guide.title)).toBeInTheDocument();
+  });
+});
+
+describe("ready-made templates and style in their own tabs", () => {
+  const g = dictionaries.en.outreachHub.guide;
+  const calls = (spy: ReturnType<typeof open>, method: string) =>
+    spy.mock.calls.filter(([, i]) => (i as RequestInit | undefined)?.method === method).map(([, i]) => JSON.parse(String((i as RequestInit).body)));
+
+  it("adds the templates the workspace does not have yet", async () => {
+    const [have, ...rest] = g.templates.items;
+    const spy = open("owner", "templates", { saved: [{ id: "T0", mode: "guided", ...have }] });
+    await userEvent.click(await screen.findByRole("button", { name: `Add all ${rest.length} templates` }));
+    await waitFor(() => expect(calls(spy, "POST").map((x) => x.name)).toEqual(rest.map((x) => x.name)));
+  });
+
+  it("fills in the style without changing the tone, and saves it only on Save", async () => {
+    const spy = open("owner", "style");
+    await userEvent.click(await screen.findByRole("button", { name: g.style.use }));
+    expect(screen.getByLabelText("Instructions")).toHaveValue(g.style.lines.join("\n"));
+    expect(calls(spy, "PUT")).toHaveLength(0);
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls(spy, "PUT")).toHaveLength(1));
+    expect(calls(spy, "PUT")[0]).toMatchObject({ instructions: g.style.lines.join("\n"), length: "short", tone: "friendly" });
+  });
+
+  it("asks before replacing the customer's own instructions", async () => {
+    open("owner", "style", { instructions: "My own words" });
+    await userEvent.click(await screen.findByRole("button", { name: g.style.use }));
+    await userEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    expect(screen.getByLabelText("Instructions")).toHaveValue("My own words");
+  });
+
+  it("does not offer changes to members who cannot save them", async () => {
+    open("viewer", "templates");
+    expect(await screen.findByText(g.templates.items[0].name)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Add all/ })).not.toBeInTheDocument();
   });
 });

@@ -230,7 +230,8 @@ def heuristic_analysis(
 
 
 def template_pitch(context: dict, language: str) -> dict[str, str]:
-    """Non-AI fallback drafts built only from stored facts. Clearly generic; for human editing."""
+    """Non-AI fallback drafts built only from stored facts. The email follows the customer's writing guide
+    (frontend/src/features/outreach/guide.tsx) and claims nothing about the seller or other clients."""
     name = context.get("company") or "your team"
     service_key = context.get("service") or ""
     service = (
@@ -240,51 +241,62 @@ def template_pitch(context: dict, language: str) -> dict[str, str]:
         or ("خدماتنا" if language == "ar" else "our services")
     )
     obs = (context.get("observations") or [None])[0]
+    if language == "ar":
+        opening = f"أثناء اطلاعي على {name} لاحظت: {obs}." if obs else f"اطلعت على ما تقدمه {name}."
+        email_body = (
+            f"السلام عليكم فريق {name}،\n\n{opening}\n\nأكتب إليكم بخصوص {service}. وأعرف أن وقت فريقكم محدود، "
+            "وأن أي تغيير يحتاج إلى سبب واضح. والمهم أن يوفر التغيير وقتًا أو جهدًا على فريقكم أو عملائكم.\n\n"
+            "لذلك نبدأ بفهم طريقة عملكم الحالية، ثم نقترح ما يناسبها فقط.\n\n"
+            "هل يهمكم أن أرسل إليكم مزيدًا من التفاصيل؟\n\nمع خالص التحية\n\n"
+            'إذا كنتم لا ترغبون في تلقي رسائل منا، يُرجى الرد بكلمة "إلغاء".'
+        )
+        email_subject = f"بخصوص {service} لدى {name}"
+        follow_up = (
+            f"فكرة إضافية بخصوص {service}: يمكن البدء بخطوة واحدة صغيرة قبل أي تغيير أكبر. هل أرسل إليكم مثالًا عليها؟"
+        )
     if language == "ar" and (context.get("country") or "").upper() == "EG":
         obs_line = f"لاحظنا في موقعكم: {obs}." if obs else ""
         return {
-            "short_intro": f"أهلاً بفريق {name}، إحنا بنساعد شركات زيكم في {service}.",
-            "email_subject": f"فكرة بخصوص {service} لـ {name}",
-            "email_body": (
-                f"أهلاً بفريق {name}،\n\n{obs_line}\nإحنا بنساعد شركات شبهكم في {service} "
-                "بطريقة تمشي مع شغلكم الحالي. تحبوا نبعت لكم تفاصيل أكتر؟\n\nمع خالص التحية\n\n"
-                'لو حضرتك مش حابب توصلك رسايل مننا، رد بكلمة "إلغاء".'
-            ),
+            "short_intro": f"أهلاً بفريق {name}، إحنا بنقدم {service}.",
+            "email_subject": email_subject,
+            "email_body": email_body,
             "whatsapp_message": (
                 f"أهلاً بفريق {name} 👋 {obs_line} إحنا بنقدم {service}. ينفع نتكلم دقيقتين؟ (للإلغاء ابعت: إلغاء)"
             ),
-            "follow_up": f"بتابع مع حضرتك رسالتي اللي فاتت بخصوص {service}. ينفع نتكلم الأسبوع ده؟",
+            "follow_up": follow_up,
             "proposal_summary": f"مقترح مبدئي: نقيّم احتياجات {name} في {service} وبعدها تجربة صغيرة محددة.",
         }
     if language == "ar":
         obs_line = f"لاحظنا في موقعكم: {obs}." if obs else ""
         return {
-            "short_intro": f"السلام عليكم فريق {name}، نساعد الشركات المشابهة في {service}.",
-            "email_subject": f"فكرة بخصوص {service} لـ {name}",
-            "email_body": (
-                f"السلام عليكم فريق {name}،\n\n{obs_line}\nنحن نساعد شركات مشابهة في {service} "
-                "بطريقة تناسب طريقة عملكم الحالية. هل يهمكم أن نرسل إليكم مزيدًا من التفاصيل؟"
-                '\n\nمع التحية\n\nإذا كنتم لا ترغبون في تلقي رسائل منا، يرجى الرد بكلمة "إلغاء".'
-            ),
+            "short_intro": f"السلام عليكم فريق {name}، نقدم {service}.",
+            "email_subject": email_subject,
+            "email_body": email_body,
             "whatsapp_message": (
                 f"مرحباً فريق {name} 👋 {obs_line} نقدم خدمة {service}. هل يناسبكم نتحدث باختصار؟ (للإلغاء أرسل: إلغاء)"
             ),
-            "follow_up": f"أتابع رسالتي السابقة بخصوص {service}. هل الوقت مناسب للحديث هذا الأسبوع؟",
+            "follow_up": follow_up,
             "proposal_summary": f"مقترح مبدئي: تقييم احتياجات {name} في {service} ثم تنفيذ تجريبي محدود النطاق.",
         }
     obs_line = f"While reviewing your website I noticed {obs[0].lower() + obs[1:]}." if obs else ""
+    opening = obs_line or f"I looked at what {name} offers."
     return {
-        "short_intro": f"Hi {name} team, we help businesses like yours with {service}.",
-        "email_subject": f"An idea on {service} for {name}",
+        "short_intro": f"Hi {name} team, we offer {service}.",
+        "email_subject": f"About {service} at {name}",
         "email_body": (
-            f"Hi {name} team,\n\n{obs_line}\nWe help similar businesses with {service}, adapted to "
-            "how they already work. Would you like us to send you more details?\n\n"
-            'Best regards\n\nIf you\'d prefer not to hear from us, just reply "unsubscribe".'
+            f"Hi {name} team,\n\n{opening}\n\nI am writing to you about {service}. I know your team's time is limited, "
+            "and that any change needs a clear reason. What matters is that it saves your team or your clients time or "
+            "effort.\n\nSo we start by understanding how you work today, then suggest only what fits.\n\n"
+            "Would you like me to send you more details?\n\nBest regards\n\n"
+            'If you\'d prefer not to hear from us, just reply "unsubscribe".'
         ),
         "whatsapp_message": (
             f"Hi {name} team! {obs_line} We offer {service}. Open to a quick chat? (Reply STOP to opt out)"
         ),
-        "follow_up": f"Following up on my note about {service} — would a quick call this week work?",
+        "follow_up": (
+            f"One more idea about {service}: it can start with a single small step before any bigger change. "
+            "Shall I send you an example?"
+        ),
         "proposal_summary": f"Initial proposal: assess {name}'s needs around {service}, then a limited pilot.",
     }
 

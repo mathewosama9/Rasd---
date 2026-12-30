@@ -214,6 +214,8 @@ async def generate_draft(
     context, service = await build_context(db, business, profile, service, language)
     sender = " - ".join(x for x in (profile.sender_name or sender_fallback, profile.company_name) if x) or "our team"
     values = variables(context, profile.sender_name or sender_fallback or "")
+    # A template sentence about the service must still read well before the workspace has listed its services.
+    values["service"] = values["service"] or ("خدماتنا" if language == "ar" else "our services")
 
     provider, cost = "template", 0.0
     if template is not None and template.mode == TEMPLATE_FIXED:

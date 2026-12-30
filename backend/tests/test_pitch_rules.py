@@ -48,10 +48,18 @@ def test_the_prompt_keeps_literal_variables_after_formatting():
 
 
 @pytest.mark.parametrize(("language", "country"), [("ar", "EG"), ("ar", "SA"), ("en", "SA")])
-def test_the_fallback_email_asks_about_interest_not_for_a_call(language, country):
-    body = template_pitch({"company": "Smile", "service_name": "CRM", "country": country}, language)["email_body"]
-    assert "15" not in body
+@pytest.mark.parametrize("observations", [[], ["Bookings are taken by phone only"]])
+def test_the_fallback_email_follows_the_guide(language, country, observations):
+    context = {"company": "Smile", "service_name": "CRM", "country": country, "observations": observations}
+    draft = template_pitch(context, language)
+    body, subject = draft["email_body"], draft["email_subject"]
+    assert "إلغاء" in body or "unsubscribe" in body
+    assert 50 <= len(body.rsplit("\n\n", 1)[0].split()) <= 125  # without the opt-out line
+    assert 3 <= len(subject.split()) <= 6
     assert body.count("?") + body.count("؟") == 1
+    assert "http" not in body and not any(ch.isdigit() for ch in body + subject)
+    assert "مشابهة" not in body and "similar" not in body  # no claim about other clients
+    assert "إحنا" not in body
 
 
 def test_a_greeting_reads_well_when_the_decision_maker_is_unknown():
